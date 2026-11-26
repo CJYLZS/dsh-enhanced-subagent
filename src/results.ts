@@ -1,0 +1,38 @@
+/**
+ * Result tracking for role children.
+ *
+ * The stable anchor of the budget notice is "a result arrived": the notice text
+ * only changes when a role's child finished a turn or its band changed. A child
+ * going idle is that signal, and it is also the last moment its own usage can be
+ * read synchronously, so the measurement is taken here rather than on the next
+ * parent request.
+ *
+ * Activation-level lifecycle events are not enough: a resident role keeps one
+ * activation across many assignments, so `subagent/end` fires once per child,
+ * not once per result.
+ *
+ * @module dsh-enhanced-subagent/results
+ */
+
+import type { Context } from '@deepseek-ai/cordis'
+import { measureLive } from './measure.ts'
+import type { RosterStore } from './roster.ts'
+
+/**
+ * Subscribe to child settlements and record them against their roles.
+ * @param ctx - plugin context with the `agents` service event vocabulary.
+ * @param roster - per-session rosters.
+ */
+export function trackResults(ctx: Context, roster: RosterStore): void {
+  ctx.effect(() => ctx.on('agent/status', (payload) => {
+    if (payload.status !== 'idle') return
+    const childKey = String(payload.agent.id)
+    for (const state of roster.cached()) {
+      for (const role of state.roles()) {
+        if (state.slot(role.roleId)?.childId !== childKey) continue
+        state.noteResult(role.roleId, measureLive(ctx, payload.agent))
+        return
+      }
+    }
+  }))
+}

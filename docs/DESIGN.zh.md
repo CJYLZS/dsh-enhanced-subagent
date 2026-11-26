@@ -1,6 +1,6 @@
 # 设计：dsh-enhanced-subagent
 
-> 状态：设计定稿，实现未落地。改动本文件时同步 `AGENTS.md` 的常驻规则与 `.agents/notes/` 的决定记录；三处不要复述同一件事。
+> 状态：设计定稿，第一版已实现（`src/`、`test/`、`lib/`）。改动本文件时同步 `AGENTS.md` 的常驻规则与 `.agents/notes/` 的决定记录；三处不要复述同一件事。
 
 ## 1. 问题
 
@@ -34,10 +34,12 @@ DSH 的官方委派模型是**一次一个子代理**：
 | 记录类型 | 载荷 | 语义 |
 |---|---|---|
 | `plugin:enhanced-subagent/role` | `{ roleId, description, persona?, model?, preset?, budgetTokens?, budgetRatio?, maxDepth?, createdAt, updatedAt }` | upsert：同 id 以最后一条为准 |
-| `plugin:enhanced-subagent/slot` | `{ roleId, childId, assigned, createdAt, updatedAt, pressureTokens?, contextWindow? }` | upsert：父会话 × roleId 唯一 |
+| `plugin:enhanced-subagent/slot` | `{ roleId, childId, assigned, createdAt, updatedAt, pressureTokens?, contextWindow? }` | upsert：父会话 × roleId 唯一；`assigned` 是派活次数，也是通知里 `result #N` 的持久锚点 |
 | `plugin:enhanced-subagent/removed` | `{ roleId, removedAt }` | 墓碑：解绑该 role 的槽位，读取时折叠掉 |
 
 **折叠规则**：按 seq 顺序扫描，维护 `roles: Map` 与 `slots: Map`；`removed` 生效后把该 roleId 从两者删除。读取只认折叠结果，不做"落盘快照"。
+
+**读取面**：每次访问只折叠 `foldedTo` 之后的新事件（`Session.snapshotEvents(fromSeq)`），所以一轮对话的多次访问是增量的。该 API 在 0.2.2 线被标了 `@deprecated`（禁止**仓库内**新增调用）；外部插件没有等价的同步读取面，而 plugin record 还没有 projection 单元可挂，因此这是当前的唯一选择。宿主一旦提供外部可注册的 projection 面，折叠应迁过去，并删掉这里的说明。
 
 ### 3.2 为什么是日志，不是文件
 
@@ -58,9 +60,22 @@ DSH 的官方委派模型是**一次一个子代理**：
 
 加载时仍要检查 `appendPluginRecord`：宿主低于地板版本必须带版本号报错退出，不静默降级。
 
-### 3.4 槽位的兜底推导
+### 3.4 槽位的兜底推导（v1 未实现）
 
-`subagent/catalog` 已经记录了父会话的直接子代理成员，且本插件派活时把 label 写成 `role:<id>`。因此槽位记录丢失时（插件中途安装、记录损坏）可以从 catalog 反推"这个 role 上一次绑的是哪个 child"。这是**兜底**，不是主路径。
+`subagent/catalog` 已经记录了父会话的直接子代理成员，且本插件派活时把 label 写成 `role:<id>`。因此槽位记录丢失时（插件中途安装、记录损坏）可以从 catalog 反推"这个 role 上一次绑的是哪个 child"。
+
+v1 **不做**这件事：读 catalog 需要 `ctx.subagents.listChildren`，而该方法在 0.2.1-rc.2 从发布线移除（只有 0.2.2 开发线重新加回），把它设成硬依赖会让插件在发布宿主上直接不可用。槽位丢失时 `role_dispatch` 按"没有槽位"处理（新建一个 child），旧 child 留在父会话的 catalog 里。
+
+### 3.5 宿主 API 的两个形态
+
+0.2.2 开发线与发布线的 `ctx.subagents` 有两处不一致，两者都必须能跑：
+
+| 面 | 发布线（≤ 0.2.3-alpha.2） | 0.2.2 开发线 / 桌面宿主 |
+|---|---|---|
+| `startActivation` 的任务字段 | 平铺在 spec 上（`prompt` / `parent` / `maxDepth` …） | 收进 `spec.request` |
+| 单 child 释放 | 只有 `drainDescendants(parents)` | 另有 `drainChildren(parent, childIds)` |
+
+因此：派活构造的 spec 同时带平铺字段与 `request`（各自读自己认识的那一份，互不冲突）；`role_delete(stop: true)` 探测 `drainChildren`，宿主没有时只 `interrupt` 并在结果里说明"无法只释放这一个 child"——绝不用 `drainDescendants` 顶替，那会连带停掉同父会话的其它角色。
 
 ## 4. 工具面（六个）
 
@@ -144,6 +159,8 @@ Task:
 
 **稳定性锚点**：文本只有在"又来了一次结果"或"档位/常驻态变化"时才变，所以快照去重会把没变化的轮次压掉、把每一次结果留下来——这正是"每次返回父代理都知道用量"的实现方式，而不是每轮刷一条。
 
+"来了一次结果"的判定是**子代理的 Agent 转入 `idle`**：常驻角色跨多次派活只持有一个 activation，`subagent/end` 只在它被释放时发一次，所以不能用它计数。派活时 `pending + 1`，一次 `idle` 把它减回去；`pending === 0` 且收到过结果才算"刚返回"。进程重启后计数从零开始，因此还没返回过的角色行把 `result #N` 换成 `has no result yet`，避免出现 `result #0`。
+
 ## 7. 预算与压缩
 
 ### 7.1 预算解析
@@ -188,7 +205,7 @@ budget = role.budgetTokens
 - **后续派活**：`sendMessage(parent, childId, …)`；冷子代理由服务自动 cold-resume。
 - **settle**：更新快照，下一次父请求带上新的用量行。
 - **`restart`**：解绑槽位、新建 child（旧的留着由父会话自行决定）。
-- **`delete`**：墓碑 + 解绑；`stop: true` 时先 `interrupt` 再 `drainChildren`。**不删子会话**。
+- **`delete`**：墓碑 + 解绑；`stop: true` 时先 `interrupt` 再 `drainChildren`（宿主没有该方法时只 interrupt，见 §3.5）。**不删子会话**。
 - **容量**：常驻角色占用 `maxActiveSubagents` 槽位（默认 8）。角色越多，能同时开展的一次性子代理越少——这是角色复用的直接代价，README 要写。
 
 ## 9. 配置
@@ -204,7 +221,7 @@ budget = role.budgetTokens
 | `maxRoles` | `32` | 单会话角色上限 |
 | `wakeTimeoutMs` | `120000` | `role_compact(resume)` 等空闲的上限 |
 
-配置在 `apply()` 手工校验；未知键、越界值一律 fail loud。
+配置在 `apply()` 手工校验；未知键、越界值一律 fail loud。`budgetRatio` 的上界是压缩引擎默认的 `thresholdRatio`（0.8），取到 0.8 或更高等于把决定权交还引擎，因此加载即拒绝；引擎阈值调高的部署改用绝对 `budgetTokens`。
 
 ## 10. 失败模式
 
@@ -216,6 +233,7 @@ budget = role.budgetTokens
 | 未挂 `tokenMeter` / `sessionQuery` | 测量缺失：通知只给状态不给数字，`role_list` 标 `unknown` |
 | 宿主缺 `appendPluginRecord` | 加载即失败，带版本号说明 |
 | 槽位指向不可恢复的子会话 | `role_dispatch` 报错并建议 `restart: true` |
+| 宿主没有 `drainChildren` | `role_delete(stop: true)` 只 interrupt，结果里说明 child 仍驻留；绝不用 `drainDescendants` 顶替 |
 | 同角色并发派活 | 第二次为普通 `sendMessage`，由子代理 inbox 排序；不额外加锁 |
 | 父会话删除/归档 | 角色随之消失（会话级状态的预期行为） |
 

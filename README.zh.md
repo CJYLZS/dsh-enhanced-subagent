@@ -2,7 +2,7 @@
 
 给 DeepSeek Harness 的子代理加"角色"：主 agent 建一次，之后一直派给同一个子代理，并且在合适的时机自己决定压缩它的上下文。
 
-> **状态：设计定稿，实现未落地。** 目录结构与文档已就位，`src/` 尚未开始。当前版本不可安装。
+> **状态：第一版实现。** 六个工具、提示层贡献与守卫均已落地并有单测；真机行为（通知进入快照、守卫真的拒绝、压缩真的执行）在真实 profile 上验证，不在单测里伪造。
 
 [English](README.md) · 简体中文
 
@@ -81,6 +81,12 @@ dsh plugin --profile <你的 profile> add /absolute/path/to/lib/dsh-enhanced-sub
 - 冷子代理不能直接压缩（压缩需要常驻 Agent）；`role_compact({ resume: true })` 会先唤醒它，代价是一次总结请求加一个确认回合。
 - 常驻角色占用 `maxActiveSubagents`（默认 8）的名额。
 - v1 只有 persona 与预算，不支持"角色绑定工具集 / skill"。
+
+## 依赖前提
+
+- `@deepseek-ai/dsh-session` 不低于 `0.2.2-rc.1`：角色与槽位是会话 plugin record，宿主无法存储时插件直接拒绝加载，并在错误里带出宿主版本。
+- `role_compact` 需要压缩后端（`ctx.compaction`）；其余工具不受影响，缺后端时 `role_compact` 明确报错而不是静默降级。
+- `ctx.tokenMeter` 与 `ctx.sessionQuery` 是可选的测量来源：缺了就只报状态不报数字（`unknown`），不猜。
 
 ## 开发
 

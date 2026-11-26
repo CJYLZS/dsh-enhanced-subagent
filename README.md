@@ -2,7 +2,7 @@
 
 Reusable **roles** for DeepSeek Harness subagents: the main agent creates a role once, keeps assigning work to the same child, and decides when that child's context gets compacted.
 
-> **Status: design settled, implementation not started.** The repository layout and documentation exist; `src/` does not. Not installable yet.
+> **Status: first implementation.** The six tools, the prompt contributions, and the guard are implemented and unit-tested; real-host behaviour (notices in a live snapshot, guard denial, compaction) is verified on a real profile, not in unit tests.
 
 English · [简体中文](README.zh.md)
 
@@ -74,6 +74,12 @@ Typical flow:
 - A cold child cannot be compacted (compaction needs a resident Agent); `role_compact({ resume: true })` wakes it first, costing one summary request plus one acknowledgement turn.
 - Resident roles consume `maxActiveSubagents` slots (8 by default).
 - v1 supports persona and budget only — no per-role tool sets or skills.
+
+## Requirements
+
+- `@deepseek-ai/dsh-session` at or above `0.2.2-rc.1`: roles and bindings are session plugin records, and the plugin refuses to load on a host that cannot store them (the error names the host version).
+- A compaction backend (`ctx.compaction`) for `role_compact`; every other tool works without one, and `role_compact` reports the missing service instead of degrading silently.
+- `ctx.tokenMeter` and `ctx.sessionQuery` are optional: without them the plugin reports state without numbers (`unknown`), never a guess.
 
 ## Development
 

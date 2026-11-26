@@ -20,7 +20,7 @@ DSH 官方的委派是"一次一个子代理"：
 |---|---|
 | 每次派活开新子代理 | 一个角色一个子代理，跨任务复用 |
 | 靠 UUID 找上次那个 | 靠角色名（`code-reviewer`）寻址 |
-| 不知道子代理还剩多少上下文 | 每次返回都带用量，越线前有提醒 |
+| 不知道子代理还剩多少上下文 | 每次返回都带下一次请求的用量估算，越线前有提醒 |
 | 压缩由子代理自己触发，可能在任务中途 | 预算压在主 agent 手里，任务之间压 |
 
 ## 安装
@@ -47,7 +47,7 @@ dsh plugin --profile <你的 profile> add /absolute/path/to/lib/dsh-enhanced-sub
 
 1. 主 agent 发现某类任务会重复 → `role_create({ id: "code-reviewer", description: "…", persona: "…" })`；
 2. 派活 → `role_dispatch({ role: "code-reviewer", task: "…" })`；
-3. 子代理完成后主 agent 收到通知，通知里带这次返回后的上下文用量；
+3. 子代理完成后主 agent 收到通知，通知里带它下一次请求的上下文估算（压缩后立刻下降）；
 4. 快到预算时通知会提醒，主 agent 在任务批次之间 `role_compact`；
 5. 超过预算后 `role_dispatch` 直接拒绝，除非显式 `force`。
 

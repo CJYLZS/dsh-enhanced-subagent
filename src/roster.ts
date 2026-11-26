@@ -17,20 +17,19 @@ import type { Measurement } from './budget.ts'
 import { RosterFold, ownRecordEntry } from './records.ts'
 import type { RoleRecordData, SlotRecordData } from './records.ts'
 
-/** Mutable measurement cache of one slot. */
-interface MeasurementState {
-  pressureTokens: number | undefined
-  contextWindow: number | undefined
-}
-
 /** Process-local state of one role binding. */
 export interface SlotRuntime {
   /** Assignments dispatched whose result has not been observed yet. */
   pending: number
   /** Results observed for this binding since this process started. */
   results: number
-  /** Latest known measurement of the child's context. */
-  measurement: MeasurementState
+  /** Latest measured next-request estimate of the child's context. */
+  measurement: Measurement | undefined
+  /**
+   * Child-session `seq` that {@link measurement} was taken at, when it came from
+   * the live estimate; a later event makes it stale and forces a re-measure.
+   */
+  measuredSeq: number | undefined
 }
 
 /** How many parent sessions keep folded state in memory at once. */
@@ -140,7 +139,7 @@ export class SessionRoster {
   runtimeOf(roleId: string): SlotRuntime {
     const existing = this.runtime.get(roleId)
     if (existing !== undefined) return existing
-    const created: SlotRuntime = { pending: 0, results: 0, measurement: { pressureTokens: undefined, contextWindow: undefined } }
+    const created: SlotRuntime = { pending: 0, results: 0, measurement: undefined, measuredSeq: undefined }
     this.runtime.set(roleId, created)
     return created
   }
@@ -173,27 +172,45 @@ export class SessionRoster {
    */
   setMeasurement(roleId: string, measurement: Measurement): void {
     const runtime = this.runtimeOf(roleId)
-    runtime.measurement = {
-      pressureTokens: measurement.pressureTokens,
-      contextWindow: measurement.contextWindow,
-    }
+    runtime.measurement = measurement
+    runtime.measuredSeq = undefined
   }
 
   /**
-   * Read the cached measurement of one slot, falling back to the numbers stored
-   * with the binding (which survive a reload).
+   * Record one measurement taken from the live child at a known log position.
    * @param roleId - role id.
-   * @returns the most recent measurement this process or the log knows about.
+   * @param measurement - measurement of the child's next request.
+   * @param seq - child session seq the measurement reflects.
+   */
+  rememberMeasurement(roleId: string, measurement: Measurement, seq: number): void {
+    const runtime = this.runtimeOf(roleId)
+    runtime.measurement = measurement
+    runtime.measuredSeq = seq
+  }
+
+  /**
+   * Read the measurement when it was taken at exactly this log position.
+   * @param roleId - role id.
+   * @param seq - current child session seq.
+   * @returns the cached measurement, or `undefined` when it is stale or absent.
+   */
+  cachedMeasurement(roleId: string, seq: number): Measurement | undefined {
+    const runtime = this.runtimeOf(roleId)
+    return runtime.measuredSeq === seq ? runtime.measurement : undefined
+  }
+
+  /**
+   * Read the latest measurement recorded for one slot.
+   *
+   * Only measurements taken in this process are reported: the numbers persisted
+   * with the binding came from an earlier release and a different caliber, so
+   * mixing them in would silently change what a band means. A slot without a
+   * fresh measurement reports `unknown` until it is measured again.
+   * @param roleId - role id.
+   * @returns the latest measurement, or an empty one.
    */
   measurementOf(roleId: string): Measurement {
-    const runtime = this.runtimeOf(roleId)
-    const slot = this.slot(roleId)
-    const pressureTokens = runtime.measurement.pressureTokens ?? slot?.pressureTokens
-    const contextWindow = runtime.measurement.contextWindow ?? slot?.contextWindow
-    return {
-      ...pressureTokens === undefined ? {} : { pressureTokens },
-      ...contextWindow === undefined ? {} : { contextWindow },
-    }
+    return this.runtimeOf(roleId).measurement ?? {}
   }
 
   /**

@@ -15,7 +15,7 @@ import { SessionId } from './session-api.ts'
 import type { RoleUsage } from './budget.ts'
 import { resolveUsage } from './budget.ts'
 import type { Config } from './config.ts'
-import { measureLive } from './measure.ts'
+import { measureResident } from './measure.ts'
 import type { RoleRecordData, SlotRecordData } from './records.ts'
 import type { SessionRoster } from './roster.ts'
 
@@ -45,9 +45,10 @@ export interface RoleView {
  * Describe every role of one parent session.
  *
  * A resident child is measured synchronously here, so the numbers are fresh
- * whenever the caller (a tool call or a prompt assembly) runs. A cold child
- * keeps the measurement cached by the last call, because reading it would need
- * an asynchronous session observation.
+ * whenever the caller (a tool call or a prompt assembly) runs; the estimate is
+ * cached by the child's `seq`, so repeated assemblies cost nothing. A cold
+ * child keeps the measurement cached by the last call, because reading it would
+ * need an asynchronous session observation.
  *
  * @param ctx - plugin context; supplies the optional `agents` service.
  * @param config - validated configuration, for budget resolution.
@@ -60,10 +61,8 @@ export function describeRoles(ctx: Context, config: Config, roster: SessionRoste
     const slot = roster.slot(role.roleId)
     const runtime = roster.runtimeOf(role.roleId)
     const resident = slot === undefined ? undefined : agents?.get(SessionId(slot.childId))
-    if (resident !== undefined) {
-      const live = measureLive(ctx, resident)
-      if (live !== undefined) roster.setMeasurement(role.roleId, live)
-    }
+    // Measuring here refreshes the seq-keyed estimate only when the child's log moved.
+    if (resident !== undefined) measureResident(ctx, roster, role.roleId, resident)
     const usage = resolveUsage(role, config, roster.measurementOf(role.roleId))
     return {
       roleId: role.roleId,

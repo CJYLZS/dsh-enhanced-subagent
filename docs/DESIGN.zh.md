@@ -34,7 +34,7 @@ DSH 的官方委派模型是**一次一个子代理**：
 | 记录类型 | 载荷 | 语义 |
 |---|---|---|
 | `plugin:enhanced-subagent/role` | `{ roleId, description, persona?, model?, preset?, budgetTokens?, budgetRatio?, maxDepth?, createdAt, updatedAt }` | upsert：同 id 以最后一条为准 |
-| `plugin:enhanced-subagent/slot` | `{ roleId, childId, assigned, createdAt, updatedAt, pressureTokens?, contextWindow? }` | upsert：父会话 × roleId 唯一；`assigned` 是派活次数，也是通知里 `result #N` 的持久锚点 |
+| `plugin:enhanced-subagent/slot` | `{ roleId, childId, assigned, createdAt, updatedAt }`（早期的 `pressureTokens?` / `contextWindow?` 仍可读，但**不再写入、也不参与判定**） | upsert：父会话 × roleId 唯一；`assigned` 是派活次数，也是通知里 `result #N` 的持久锚点。测量是“下一次请求的估算”，随 surface 变化，落盘只会让旧数字看起来像当前的（§7.4） |
 | `plugin:enhanced-subagent/removed` | `{ roleId, removedAt }` | 墓碑：解绑该 role 的槽位，读取时折叠掉 |
 
 **折叠规则**：按 seq 顺序扫描，维护 `roles: Map` 与 `slots: Map`；`removed` 生效后把该 roleId 从两者删除。读取只认折叠结果，不做"落盘快照"。
@@ -199,12 +199,16 @@ budget = role.budgetTokens
 
 ### 7.4 测量来源
 
-| 子状态 | 读法 |
-|---|---|
-| 常驻 | `ctx.tokenMeter.contextPressure(agent.session)`，同步、无模型调用 |
-| 冷 | `ctx.sessionQuery.observeSession(id, { projectionMode: 'all' })` 取 `projections.values.contextPressure`，读后释放 lease，不唤醒 |
+**口径统一为“下一次请求的估算”**，不是 provider 上报的上一次样本。原因：provider 样本只在真的跑了一次请求后才变，而压缩只改 surface；用样本判 band 会让压缩后的角色永远停在 `over`，闸门永久拒绝派活，子会话再也跑不起来、也就再也拿不到新样本。
 
-两者都写进同一份内存快照；`session/event` 推、工具调用拉。
+| 子状态 | 读法 | 为什么是估算 |
+|---|---|---|
+| 常驻 | `ctx.tokenMeter.measure(session).totalTokens`（引擎判阈值用的是同一个数），窗口取 `contextPressure(session).contextWindow` | 测量 = 样本锚点 + 当前 surface 的带符号重定价 |
+| 冷 | `ctx.sessionQuery.observeSession(id, { projectionMode: 'all' })` 取 `projections.values.contextPressure.projectedTokens`，缺失才退回 `pressureTokens`；读后释放 lease，不唤醒 | `projectedTokens` 就是“下一次请求要花多少” |
+
+`measure()` 是 O(surface)：常驻估算**按 child session 的 `seq` 缓存**，只在有新事件（含压缩标记）时重算，装配一轮多次读不重复计费。压缩成功后立刻用返回的 Agent 重测，`seq` 已变所以必然重算，数字随即下降。
+
+两者都写进同一份内存快照；`session/event` 推、工具调用拉。快照不落盘：绑定记录里的旧字段是早期版本写的样本口径，读取时不参与判定（见 §3.1），免得把旧口径当成本轮测量。
 
 ## 8. 生命周期
 

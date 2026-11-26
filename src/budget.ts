@@ -2,10 +2,13 @@
  * Budget resolution, band classification, and the five notice versions.
  *
  * One vocabulary is shared by the automatic runtime-context notice, `role_list`,
- * and `role_compact`: the measured `pressureTokens`, the routed `contextWindow`,
- * the resolved `budgetTokens`, the ratio between them, and the band name. Text
- * changes only when a result arrived (the `result #N` anchor) or when the band
- * or residency state changed, so snapshot de-duplication keeps exactly those
+ * and `role_compact`: the `estimatedTokens` of the NEXT request, the routed
+ * `contextWindow`, the resolved `budgetTokens`, the ratio between them, and the
+ * band name. Reporting the next request (not the last provider sample) is what
+ * makes a compaction visible immediately: it shrinks the surface, so the
+ * estimate drops even though no new provider usage was recorded. Text changes
+ * only when a result arrived (the `result #N` anchor) or when the band or
+ * residency state changed, so snapshot de-duplication keeps exactly those
  * transitions.
  *
  * @module dsh-enhanced-subagent/budget
@@ -22,8 +25,13 @@ export type Band = 'quiet' | 'watch' | 'approaching' | 'over'
  * a measurement source; the notice then reports state without numbers.
  */
 export interface Measurement {
-  /** Latest logged prompt size in tokens, when measured. */
-  readonly pressureTokens?: number | undefined
+  /**
+   * What the child's next model request would cost in tokens, when measurable.
+   *
+   * This is the surface re-priced from the last provider anchor, not the last
+   * reported sample, so it reacts to compaction.
+   */
+  readonly estimatedTokens?: number | undefined
   /** Routed context window in tokens, when known. */
   readonly contextWindow?: number | undefined
 }
@@ -65,13 +73,13 @@ export function resolveBudgetTokens(
 
 /**
  * Classify occupancy against a budget.
- * @param pressureTokens - measured prompt size.
+ * @param estimatedTokens - estimated cost of the next request.
  * @param budgetTokens - resolved budget.
  * @param config - provides the two band thresholds.
  * @returns the band; bands are inclusive at their threshold.
  */
-export function bandOf(pressureTokens: number, budgetTokens: number, config: Config): Band {
-  const ratio = pressureTokens / budgetTokens
+export function bandOf(estimatedTokens: number, budgetTokens: number, config: Config): Band {
+  const ratio = estimatedTokens / budgetTokens
   if (ratio >= 1) return 'over'
   if (ratio >= config.approachRatio) return 'approaching'
   if (ratio >= config.watchRatio) return 'watch'
@@ -87,20 +95,20 @@ export function bandOf(pressureTokens: number, budgetTokens: number, config: Con
  */
 export function resolveUsage(role: RoleRecordData | undefined, config: Config, measurement: Measurement): RoleUsage {
   const budgetTokens = resolveBudgetTokens(role, config, measurement.contextWindow)
-  const pressureTokens = measurement.pressureTokens
-  if (budgetTokens === undefined || pressureTokens === undefined) {
+  const estimatedTokens = measurement.estimatedTokens
+  if (budgetTokens === undefined || estimatedTokens === undefined) {
     return {
       ...measurement,
       ...budgetTokens === undefined ? {} : { budgetTokens },
       band: 'unknown',
     }
   }
-  const ratio = pressureTokens / budgetTokens
+  const ratio = estimatedTokens / budgetTokens
   return {
     ...measurement,
     budgetTokens,
     ratio,
-    band: bandOf(pressureTokens, budgetTokens, config),
+    band: bandOf(estimatedTokens, budgetTokens, config),
   }
 }
 
@@ -132,7 +140,7 @@ export const MAX_RENDERED_PERCENT = 999
  * @returns the clause body.
  */
 export function formatOccupancy(usage: RoleUsage, suffix?: string): string {
-  const pressure = usage.pressureTokens ?? 0
+  const pressure = usage.estimatedTokens ?? 0
   const budget = usage.budgetTokens ?? 0
   const percent = budget > 0 ? Math.round((pressure / budget) * 100) : 0
   const share = percent > MAX_RENDERED_PERCENT ? `>${MAX_RENDERED_PERCENT}%` : `${percent}%`
@@ -174,7 +182,7 @@ export function renderNoticeLine(role: NoticeRole): string {
   if (runningOverBudget) {
     const numbers = usage.budgetTokens === undefined
       ? ''
-      : ` (${formatTokens(usage.pressureTokens ?? 0)}/${formatTokens(usage.budgetTokens)})`
+      : ` (${formatTokens(usage.estimatedTokens ?? 0)}/${formatTokens(usage.budgetTokens)})`
     return `Role ${roleId} is over budget${numbers} and still running.`
       + ' Do not compact it now; compact as soon as it settles.'
   }
@@ -185,7 +193,7 @@ export function renderNoticeLine(role: NoticeRole): string {
   const context = usage.budgetTokens === undefined
     ? ''
     : usage.band === 'over'
-      ? ` Context ${formatTokens(usage.pressureTokens ?? 0)}/${formatTokens(usage.budgetTokens)} (over budget).`
+      ? ` Context ${formatTokens(usage.estimatedTokens ?? 0)}/${formatTokens(usage.budgetTokens)} (over budget).`
       : usage.band === 'approaching'
         ? ` Context ${formatOccupancy(usage, 'approaching')}.`
         : ` Context ${formatOccupancy(usage)}.`

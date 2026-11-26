@@ -34,7 +34,8 @@
 - 工具描述、工具结果、runtime-context 贡献都是模型可见内容：**prefix 稳定**，只有语义变化才追加新快照；不要把它们做成"每轮都变一个数字"。
 - **每次派活都重复角色卡**（`Role: <id> — <description>` + persona）。子代理自己的历史会被压缩，只写在第一条消息里的角色会丢。
 - 预算通知**按状态分版**，不做无条件祈使：任务边界写进句子里（"task 结束再压"），越线才说后果（"下一次 role_dispatch 会被拒绝"）。
-- 数字口径必须同源同词：自动通知、`role_list`、`role_compact` 的结果里，测得的 token、窗口、budget、band 用同一套词，别在一处叫 `approaching`、另一处叫 `near limit`。
+- 数字口径必须同源同词：自动通知、`role_list`、`role_compact` 的结果里，token、窗口、budget、band 用同一套词，别在一处叫 `approaching`、另一处叫 `near limit`。
+- 报的是**下一次请求的估算**（常驻 `tokenMeter.measure().totalTokens`、冷 `contextPressure.projectedTokens`），不是 provider 上一次样本：压缩只改 surface，样本不会变小，按样本判 band 会把压完的角色永久锁在 `over`。
 
 ## 预算与压缩纪律
 

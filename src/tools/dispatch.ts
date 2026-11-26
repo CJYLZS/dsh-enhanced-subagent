@@ -20,7 +20,7 @@ import { renderRoleCard, splitRoute } from '../card.ts'
 import type { ToolDeps } from './definition.ts'
 import { toolDefinition } from './definition.ts'
 import { IdleEdgeCompactionError, compactOnIdleEdge, idleEdgeLostError, isIdleClaimFailure } from '../idle-compact.ts'
-import { measureCold, measureLive } from '../measure.ts'
+import { measureCold, measureResident } from '../measure.ts'
 import { SLOT_RECORD } from '../records.ts'
 import type { SlotRecordData } from '../records.ts'
 import { describeRoles } from '../view.ts'
@@ -159,14 +159,15 @@ export function registerDispatchTools(ctx: Context, deps: ToolDeps): (() => void
       }
 
       const now = Date.now()
+      // The binding no longer carries a measurement: the reported figure is a
+      // next-request estimate that goes stale with the surface, so persisting it
+      // would make an old number look current after a reload.
       const record: SlotRecordData = {
         roleId,
         childId: String(childId),
         assigned: (roster.slot(roleId)?.assigned ?? 0) + 1,
         createdAt: roster.slot(roleId)?.createdAt ?? now,
         updatedAt: now,
-        ...measurement.pressureTokens === undefined ? {} : { pressureTokens: measurement.pressureTokens },
-        ...measurement.contextWindow === undefined ? {} : { contextWindow: measurement.contextWindow },
       }
       appendPluginRecord(agent.session, SLOT_RECORD, record)
       roster.refresh()
@@ -288,10 +289,10 @@ export function registerDispatchTools(ctx: Context, deps: ToolDeps): (() => void
         compactedAgent = outcome.agent
       }
 
-      // The Agent still holds the child's session log, so measuring after the maintenance slot is
-      // released still reflects the compression that just landed.
-      const measurement = measureLive(ctx, compactedAgent)
-      if (measurement !== undefined) roster.setMeasurement(roleId, measurement)
+      // The compaction appended its markers to the child's log, so the seq-keyed estimate is
+      // stale by construction and this re-measures the shrunken surface. The Agent still holds
+      // the session even after the maintenance slot is released.
+      measureResident(ctx, roster, roleId, compactedAgent)
       const after = resolveUsage(view.role, deps.config, roster.measurementOf(roleId))
       const numbers = after.budgetTokens === undefined ? '' : ` Context ${formatOccupancy(after)}.`
       const summary = result === null
@@ -304,7 +305,7 @@ export function registerDispatchTools(ctx: Context, deps: ToolDeps): (() => void
         compacted: result !== null,
         wokeChild,
         ...after.band === 'unknown' ? {} : { band: after.band },
-        ...after.pressureTokens === undefined ? {} : { pressureTokens: after.pressureTokens },
+        ...after.estimatedTokens === undefined ? {} : { estimatedTokens: after.estimatedTokens },
         ...after.contextWindow === undefined ? {} : { contextWindow: after.contextWindow },
         ...after.budgetTokens === undefined ? {} : { budgetTokens: after.budgetTokens },
       }

@@ -15,7 +15,7 @@
  */
 
 import type { Context } from '@deepseek-ai/cordis'
-import { measureLive } from './measure.ts'
+import { measureResident } from './measure.ts'
 import type { RosterStore } from './roster.ts'
 
 /**
@@ -30,7 +30,7 @@ export function trackResults(ctx: Context, roster: RosterStore): void {
     for (const state of roster.cached()) {
       for (const role of state.roles()) {
         if (state.slot(role.roleId)?.childId !== childKey) continue
-        state.noteResult(role.roleId, measureLive(ctx, payload.agent))
+        state.noteResult(role.roleId, measureResident(ctx, state, role.roleId, payload.agent))
         return
       }
     }

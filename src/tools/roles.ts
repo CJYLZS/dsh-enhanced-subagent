@@ -71,7 +71,7 @@ function roleEntry(view: RoleView): Record<string, unknown> {
         },
     usage: {
       band: usage.band,
-      ...usage.pressureTokens === undefined ? {} : { pressureTokens: usage.pressureTokens },
+      ...usage.estimatedTokens === undefined ? {} : { estimatedTokens: usage.estimatedTokens },
       ...usage.contextWindow === undefined ? {} : { contextWindow: usage.contextWindow },
       ...usage.budgetTokens === undefined ? {} : { budgetTokens: usage.budgetTokens },
       ...usage.ratio === undefined ? {} : { ratio: usage.ratio },

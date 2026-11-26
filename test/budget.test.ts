@@ -23,7 +23,7 @@ function role(overrides: Partial<RoleRecordData> = {}): RoleRecordData {
 function noticeRole(overrides: Partial<NoticeRole> = {}): NoticeRole {
   return {
     roleId: 'reviewer',
-    usage: { band: 'watch', pressureTokens: 241_000, budgetTokens: 300_000, contextWindow: 600_000, ratio: 241 / 300 },
+    usage: { band: 'watch', estimatedTokens: 241_000, budgetTokens: 300_000, contextWindow: 600_000, ratio: 241 / 300 },
     results: 3,
     returned: true,
     resident: false,
@@ -64,9 +64,9 @@ describe('band classification', () => {
   }
 
   it('reports unknown when the numbers are missing', () => {
-    assert.deepEqual(resolveUsage(role(), config, { pressureTokens: 100 }).band, 'unknown')
+    assert.deepEqual(resolveUsage(role(), config, { estimatedTokens: 100 }).band, 'unknown')
     assert.deepEqual(resolveUsage(role(), config, { contextWindow: 600_000 }).band, 'unknown')
-    assert.equal(resolveUsage(role(), config, { pressureTokens: 240_000, contextWindow: 600_000 }).band, 'watch')
+    assert.equal(resolveUsage(role(), config, { estimatedTokens: 240_000, contextWindow: 600_000 }).band, 'watch')
   })
 })
 
@@ -81,15 +81,15 @@ describe('number formatting', () => {
   })
 
   it('renders occupancy with and without a band suffix', () => {
-    assert.equal(formatOccupancy({ band: 'watch', pressureTokens: 241_000, budgetTokens: 300_000 }), '241k/300k (80%)')
-    assert.equal(formatOccupancy({ band: 'approaching', pressureTokens: 285_000, budgetTokens: 300_000 }, 'approaching'), '285k/300k (95%, approaching)')
-    assert.equal(formatOccupancy({ band: 'over', pressureTokens: 312_000, budgetTokens: 300_000 }), '312k/300k (104%)')
+    assert.equal(formatOccupancy({ band: 'watch', estimatedTokens: 241_000, budgetTokens: 300_000 }), '241k/300k (80%)')
+    assert.equal(formatOccupancy({ band: 'approaching', estimatedTokens: 285_000, budgetTokens: 300_000 }, 'approaching'), '285k/300k (95%, approaching)')
+    assert.equal(formatOccupancy({ band: 'over', estimatedTokens: 312_000, budgetTokens: 300_000 }), '312k/300k (104%)')
   })
 
   it('stops rendering percentages that carry no information', () => {
-    assert.equal(formatOccupancy({ band: 'over', pressureTokens: 8_000, budgetTokens: 1 }), '8k/1 (>999%)')
-    assert.equal(formatOccupancy({ band: 'over', pressureTokens: 3_000, budgetTokens: 1 }), '3k/1 (>999%)')
-    assert.equal(formatOccupancy({ band: 'over', pressureTokens: 999, budgetTokens: 1 }), '999/1 (>999%)')
+    assert.equal(formatOccupancy({ band: 'over', estimatedTokens: 8_000, budgetTokens: 1 }), '8k/1 (>999%)')
+    assert.equal(formatOccupancy({ band: 'over', estimatedTokens: 3_000, budgetTokens: 1 }), '3k/1 (>999%)')
+    assert.equal(formatOccupancy({ band: 'over', estimatedTokens: 999, budgetTokens: 1 }), '999/1 (>999%)')
   })
 })
 
@@ -105,7 +105,7 @@ describe('notice versions', () => {
   it('renders the approaching version with the conditional', () => {
     assert.equal(
       renderNoticeLine(noticeRole({
-        usage: { band: 'approaching', pressureTokens: 285_000, budgetTokens: 300_000, contextWindow: 600_000 },
+        usage: { band: 'approaching', estimatedTokens: 285_000, budgetTokens: 300_000, contextWindow: 600_000 },
       })),
       'Role reviewer returned (result #3). Context 285k/300k (95%, approaching).'
       + ' If this task still needs this role, compact after its current batch of assignments;'
@@ -116,7 +116,7 @@ describe('notice versions', () => {
   it('renders the over-budget cold version and the refusal warning', () => {
     assert.equal(
       renderNoticeLine(noticeRole({
-        usage: { band: 'over', pressureTokens: 312_000, budgetTokens: 300_000, contextWindow: 600_000 },
+        usage: { band: 'over', estimatedTokens: 312_000, budgetTokens: 300_000, contextWindow: 600_000 },
       })),
       'Role reviewer returned (result #3). Context 312k/300k (over budget).'
       + ' role_dispatch will be refused until you compact it. Compact when its current task is finished;'
@@ -127,7 +127,7 @@ describe('notice versions', () => {
   it('renders the over-budget running version and forbids compacting now', () => {
     assert.equal(
       renderNoticeLine(noticeRole({
-        usage: { band: 'over', pressureTokens: 312_000, budgetTokens: 300_000, contextWindow: 600_000 },
+        usage: { band: 'over', estimatedTokens: 312_000, budgetTokens: 300_000, contextWindow: 600_000 },
         resident: true,
         running: true,
       })),
@@ -142,7 +142,7 @@ describe('notice versions', () => {
 
   it('reports a role that has not returned yet without a result number', () => {
     assert.equal(
-      renderNoticeLine(noticeRole({ results: 0, returned: false, usage: { band: 'watch', pressureTokens: 241_000, budgetTokens: 300_000 } })),
+      renderNoticeLine(noticeRole({ results: 0, returned: false, usage: { band: 'watch', estimatedTokens: 241_000, budgetTokens: 300_000 } })),
       'Role reviewer has no result yet. Context 241k/300k (80%).'
       + " Do not compact between steps of the current task; compact once this role's assignments for the task are finished.",
     )
@@ -151,7 +151,7 @@ describe('notice versions', () => {
   it('says nothing for a quiet role with no new result', () => {
     assert.equal(
       renderNoticeLine(noticeRole({
-        usage: { band: 'quiet', pressureTokens: 10, budgetTokens: 300_000 },
+        usage: { band: 'quiet', estimatedTokens: 10, budgetTokens: 300_000 },
         results: 0,
         returned: false,
       })),
@@ -162,7 +162,7 @@ describe('notice versions', () => {
   it('reports a returned role below the watch band without naming a band', () => {
     assert.equal(
       renderNoticeLine(noticeRole({
-        usage: { band: 'quiet', pressureTokens: 60_000, budgetTokens: 300_000 },
+        usage: { band: 'quiet', estimatedTokens: 60_000, budgetTokens: 300_000 },
         results: 1,
       })),
       'Role reviewer returned (result #1). Context 60k/300k (20%).'
@@ -186,7 +186,7 @@ describe('notice versions', () => {
   it('joins one line per reporting role', () => {
     const text = renderNotice([
       noticeRole({ roleId: 'reviewer' }),
-      noticeRole({ roleId: 'writer', usage: { band: 'approaching', pressureTokens: 285_000, budgetTokens: 300_000 }, results: 1 }),
+      noticeRole({ roleId: 'writer', usage: { band: 'approaching', estimatedTokens: 285_000, budgetTokens: 300_000 }, results: 1 }),
     ])
     assert.equal(text.split('\n').length, 2)
     assert.match(text, /^Role reviewer returned/u)

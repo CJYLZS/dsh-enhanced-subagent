@@ -16,7 +16,7 @@ This plugin makes reuse the default unit of work:
 |---|---|
 | A new child per assignment | One child per role, reused across assignments |
 | Find the previous child by UUID | Address it by role name (`code-reviewer`) |
-| No idea how much context the child has left | Every result reports usage; thresholds warn early |
+| No idea how much context the child has left | Every result reports the child's next-request context estimate; thresholds warn early |
 | The child compacts itself, possibly mid-task | The parent owns the budget and compacts between task batches |
 
 ## Install
@@ -42,7 +42,7 @@ Typical flow:
 
 1. The parent notices a recurring task → `role_create({ id: "code-reviewer", description: "…", persona: "…" })`.
 2. `role_dispatch({ role: "code-reviewer", task: "…" })`.
-3. The completion notice reports the child's context usage after that result.
+3. The completion notice reports the child's next-request context estimate after that result, so a compaction shows up immediately.
 4. Near the budget, the notice asks the parent to compact between assignments.
 5. Past the budget, `role_dispatch` refuses unless `force` is passed.
 

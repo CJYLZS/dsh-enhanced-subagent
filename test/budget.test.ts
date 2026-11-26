@@ -77,6 +77,7 @@ describe('number formatting', () => {
     assert.equal(formatTokens(1_000), '1k')
     assert.equal(formatTokens(241_400), '241k')
     assert.equal(formatTokens(241_500), '242k')
+    assert.equal(formatTokens(1_500_000), '1.5M')
   })
 
   it('renders occupancy with and without a band suffix', () => {

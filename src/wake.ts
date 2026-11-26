@@ -96,6 +96,13 @@ export async function waitForChildIdle(
       }
     }
     if (Date.now() >= deadline) throw new WakeTimeoutError(childId, timeoutMs)
-    await sleep(POLL_INTERVAL_MS, combined)
+    try {
+      await sleep(POLL_INTERVAL_MS, combined)
+    } catch (error) {
+      // The combined signal aborts for either reason: the caller's cancellation
+      // is theirs to see, while our own deadline must not surface as a DOMException.
+      if (signal.aborted) throw error
+      throw new WakeTimeoutError(childId, timeoutMs)
+    }
   }
 }

@@ -112,7 +112,8 @@ export function resolveUsage(role: RoleRecordData | undefined, config: Config, m
  */
 export function formatTokens(tokens: number): string {
   if (tokens < 1_000) return String(Math.round(tokens))
-  return `${Math.round(tokens / 1_000)}k`
+  if (tokens < 1_000_000) return `${Math.round(tokens / 1_000)}k`
+  return `${(tokens / 1_000_000).toFixed(1)}M`
 }
 
 /**

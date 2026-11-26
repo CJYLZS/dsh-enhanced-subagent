@@ -201,14 +201,18 @@ budget = role.budgetTokens
 
 **口径统一为“下一次请求的估算”**，不是 provider 上报的上一次样本。原因：provider 样本只在真的跑了一次请求后才变，而压缩只改 surface；用样本判 band 会让压缩后的角色永远停在 `over`，闸门永久拒绝派活，子会话再也跑不起来、也就再也拿不到新样本。
 
-| 子状态 | 读法 | 为什么是估算 |
-|---|---|---|
-| 常驻 | `ctx.tokenMeter.measure(session).totalTokens`（引擎判阈值用的是同一个数），窗口取 `contextPressure(session).contextWindow` | 测量 = 样本锚点 + 当前 surface 的带符号重定价 |
-| 冷 | `ctx.sessionQuery.observeSession(id, { projectionMode: 'all' })` 取 `projections.values.contextPressure.projectedTokens`，缺失才退回 `pressureTokens`；读后释放 lease，不唤醒 | `projectedTokens` 就是“下一次请求要花多少” |
+**来源也只有一个**：`ctx.sessionQuery.observeSession(id, { projectionMode: 'all' })` 的 `projections.values.contextPressure.projectedTokens`。这条读法对**常驻与冷会话都成立**（契约就是 live or prepared），所以 `role_compact` 的成功回报、`role_list`、自动通知、闸门看到的是同一个数——同一个动作不会出现“88% 之后紧跟 75%”这种自相矛盾。读后释放 lease，不唤醒子代理；`pressureTokens` 只在投影还没有重定价数字时退回。
 
-`measure()` 是 O(surface)：常驻估算**按 child session 的 `seq` 缓存**，只在有新事件（含压缩标记）时重算，装配一轮多次读不重复计费。压缩成功后立刻用返回的 Agent 重测，`seq` 已变所以必然重算，数字随即下降。
+| 情况 | 读法 |
+|---|---|
+| 默认（常驻 / 冷都一样） | `observeSession(...).projections.values.contextPressure.projectedTokens`，缺失退回 `pressureTokens` |
+| 兜底：profile 没挂 `sessionQuery`，或投影读不出数字 | 常驻 Agent 上用 `ctx.tokenMeter.measure(session).totalTokens`，窗口取 `contextPressure(session).contextWindow` |
 
-两者都写进同一份内存快照；`session/event` 推、工具调用拉。快照不落盘：绑定记录里的旧字段是早期版本写的样本口径，读取时不参与判定（见 §3.1），免得把旧口径当成本轮测量。
+两种来源的差异是实测过的（同一次压缩后常驻 `measure()` 报 8k、投影报 7k），所以兜底只在投影不可用时才用，不让两个数字在同一状态上打架。
+
+`measure()` 是 O(surface)，投影读是异步的：**不做缓存**。同步的提示装配读上次写入的快照（同一来源）；工具调用（`role_list`、派活闸门、`role_compact` 回报）各自 await 一次投影读并写回，所以一个动作的回报与紧随其后的读取必然一致。压缩成功后立刻重读投影，数字随 surface 下降。
+
+快照不落盘：绑定记录里的旧字段是早期版本写的样本口径，读取时不参与判定（见 §3.1），免得把旧口径当成本轮测量。
 
 ## 8. 生命周期
 

@@ -1,24 +1,26 @@
 /**
  * Measurement of a role's child context.
  *
- * Every surface reports one caliber: the cost of the child's **next** model
- * request. That is not the same as the last provider-reported sample. A
- * provider sample only changes when a request runs, while compaction only
- * changes the surface — so a sample taken before a compaction never shrinks,
- * and a budget gate reading it would keep refusing work forever after the
- * child was compacted. The next-request estimate is anchored to the last
- * sample and re-priced over the current surface, so it drops the moment the
- * surface shrinks.
+ * One caliber and one source: every surface reports the child's **next-request
+ * estimate**, read from the `contextPressure` projection's `projectedTokens`.
+ * The projection answers for a live or a prepared session alike ("live or
+ * prepared"), so the resident path, the cold path, the budget gate, the
+ * automatic notice, `role_list`, and `role_compact`'s own report all see the
+ * same number for the same state. That is what makes a successful compaction
+ * show up as the same drop everywhere instead of two near-identical figures.
  *
- * Two sources provide it, and they agree by construction:
- * - a resident child: `ctx.tokenMeter.measure(session).totalTokens`, the same
- *   value the compaction engine compares against its own threshold;
- * - a cold child: the `contextPressure` projection's `projectedTokens`, which
- *   is the same repricing served to any other reader, with `pressureTokens` as
- *   the fallback for a host that has not recorded it yet.
+ * The next-request estimate — not the provider sample (`pressureTokens`) — is
+ * also what closes the budget loop: a sample only changes when a request runs,
+ * while compaction only rewrites the surface, so a gate reading the sample
+ * would keep refusing work forever after the child was compacted.
  *
- * Both are optional services. A deployment without them gets no numbers, never
- * a guess, and every surface then reports the state only.
+ * `ctx.tokenMeter.measure(session).totalTokens` remains as the fallback for a
+ * deployment whose profile has no `sessionQuery` service (or whose projection
+ * carries no figure). It is the same question answered from the live session,
+ * which is only possible while a resident Agent exists.
+ *
+ * Neither service is required: a deployment with both missing gets no numbers,
+ * never a guess, and every surface then reports the state only.
  *
  * @module dsh-enhanced-subagent/measure
  */
@@ -29,7 +31,6 @@ import type { SessionId } from '@deepseek-ai/dsh-session'
 import type { SessionObservation } from '@deepseek-ai/dsh-session-query'
 import type { TokenMeasurement } from '@deepseek-ai/dsh-token-meter'
 import type { Measurement } from './budget.ts'
-import type { SessionRoster } from './roster.ts'
 
 /** The `contextPressure` projection fields this plugin reads. */
 export interface ContextPressureLike {
@@ -45,8 +46,8 @@ export interface ContextPressureLike {
  * Read a measurement out of one `contextPressure` projection.
  *
  * `projectedTokens` is preferred because it follows the surface, including a
- * compaction; `pressureTokens` is only the fallback for a session whose
- * projection has no projection figure yet.
+ * compaction; `pressureTokens` is only the fallback for a projection that has
+ * no repriced figure yet.
  *
  * @param projection - projection value, when the host served one.
  * @returns the measurement, or `undefined` when the projection has no numbers.
@@ -81,56 +82,27 @@ export function measurementFromMeter(
 }
 
 /**
- * Measure one resident child, reusing the cached estimate while its log has not
- * moved.
+ * Read one exact session's `contextPressure` projection without waking it.
  *
- * `tokenMeter.measure()` is O(surface), and prompt assembly runs the same view
- * several times per step, so the estimate is cached by the child session's
- * `seq`: any new event — including the compaction markers — invalidates it and
- * the next read recomputes.
- *
- * @param ctx - plugin context carrying the optional `tokenMeter` service.
- * @param roster - roster that owns the per-role cache.
- * @param roleId - role whose child is measured.
- * @param agent - live child agent.
- * @returns the measurement, or `undefined` when the host has no meter.
- */
-export function measureResident(
-  ctx: Context,
-  roster: SessionRoster,
-  roleId: string,
-  agent: Agent,
-): Measurement | undefined {
-  const meter = ctx.get('tokenMeter')
-  if (meter === undefined) return undefined
-  const seq = Number(agent.session.seq)
-  const cached = roster.cachedMeasurement(roleId, seq)
-  if (cached !== undefined) return cached
-  const measurement = measurementFromMeter(meter.measure(agent.session), meter.contextPressure(agent.session).contextWindow)
-  roster.rememberMeasurement(roleId, measurement, seq)
-  return measurement
-}
-
-/**
- * Measure one cold child without waking it.
- *
- * A missing `sessionQuery` service, an unreadable session, or a projection
- * failure all mean "no numbers": the caller still works with state, and the
- * tool that needs the child (not the measurement) reports the failure.
+ * The observation is released before returning, so no lease outlives the read.
  *
  * @param ctx - plugin context carrying the optional `sessionQuery` service.
  * @param childId - durable child session id.
- * @param signal - cancellation for the cold read.
- * @returns the measurement, or `undefined` when it cannot be read.
+ * @param signal - cancellation for the read.
+ * @returns the measurement, or `undefined` when the projection is unavailable.
  */
-export async function measureCold(ctx: Context, childId: SessionId, signal?: AbortSignal): Promise<Measurement | undefined> {
+export async function readProjectionMeasurement(
+  ctx: Context,
+  childId: SessionId,
+  signal?: AbortSignal,
+): Promise<Measurement | undefined> {
   const query = ctx.get('sessionQuery')
   if (query === undefined) return undefined
   let observation: SessionObservation
   try {
     observation = await query.observeSession(childId, { projectionMode: 'all', ...signal === undefined ? {} : { signal } })
   } catch {
-    // The measurement is optional; the operation that needs the child reports its own failure.
+    // A missing or unreadable projection is a missing number, not a failed tool call.
     return undefined
   }
   try {
@@ -138,4 +110,32 @@ export async function measureCold(ctx: Context, childId: SessionId, signal?: Abo
   } finally {
     observation[Symbol.dispose]()
   }
+}
+
+/**
+ * Read the measurement of one child, projection first.
+ *
+ * The projection is authoritative for every child state. The live meter is only
+ * consulted when the projection yields nothing and a resident Agent exists —
+ * the deployment has no `sessionQuery`, or its projection carried no figure yet.
+ *
+ * @param ctx - plugin context carrying the optional `sessionQuery` and `tokenMeter` services.
+ * @param childId - durable child session id.
+ * @param resident - live child agent, when it is resident.
+ * @param signal - cancellation for the projection read.
+ * @returns the measurement, or `undefined` when neither source has numbers.
+ */
+export async function measureChild(
+  ctx: Context,
+  childId: SessionId,
+  resident: Agent | undefined,
+  signal?: AbortSignal,
+): Promise<Measurement | undefined> {
+  const projected = await readProjectionMeasurement(ctx, childId, signal)
+  if (projected !== undefined && projected.estimatedTokens !== undefined) return projected
+  if (resident === undefined) return projected
+  const meter = ctx.get('tokenMeter')
+  if (meter === undefined) return projected
+  const measurement = measurementFromMeter(meter.measure(resident.session), meter.contextPressure(resident.session).contextWindow)
+  return measurement
 }

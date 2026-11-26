@@ -25,11 +25,6 @@ export interface SlotRuntime {
   results: number
   /** Latest measured next-request estimate of the child's context. */
   measurement: Measurement | undefined
-  /**
-   * Child-session `seq` that {@link measurement} was taken at, when it came from
-   * the live estimate; a later event makes it stale and forces a re-measure.
-   */
-  measuredSeq: number | undefined
 }
 
 /** How many parent sessions keep folded state in memory at once. */
@@ -139,7 +134,7 @@ export class SessionRoster {
   runtimeOf(roleId: string): SlotRuntime {
     const existing = this.runtime.get(roleId)
     if (existing !== undefined) return existing
-    const created: SlotRuntime = { pending: 0, results: 0, measurement: undefined, measuredSeq: undefined }
+    const created: SlotRuntime = { pending: 0, results: 0, measurement: undefined }
     this.runtime.set(roleId, created)
     return created
   }
@@ -171,32 +166,7 @@ export class SessionRoster {
    * @param measurement - latest measurement.
    */
   setMeasurement(roleId: string, measurement: Measurement): void {
-    const runtime = this.runtimeOf(roleId)
-    runtime.measurement = measurement
-    runtime.measuredSeq = undefined
-  }
-
-  /**
-   * Record one measurement taken from the live child at a known log position.
-   * @param roleId - role id.
-   * @param measurement - measurement of the child's next request.
-   * @param seq - child session seq the measurement reflects.
-   */
-  rememberMeasurement(roleId: string, measurement: Measurement, seq: number): void {
-    const runtime = this.runtimeOf(roleId)
-    runtime.measurement = measurement
-    runtime.measuredSeq = seq
-  }
-
-  /**
-   * Read the measurement when it was taken at exactly this log position.
-   * @param roleId - role id.
-   * @param seq - current child session seq.
-   * @returns the cached measurement, or `undefined` when it is stale or absent.
-   */
-  cachedMeasurement(roleId: string, seq: number): Measurement | undefined {
-    const runtime = this.runtimeOf(roleId)
-    return runtime.measuredSeq === seq ? runtime.measurement : undefined
+    this.runtimeOf(roleId).measurement = measurement
   }
 
   /**

@@ -20,7 +20,7 @@ import { renderRoleCard, splitRoute } from '../card.ts'
 import type { ToolDeps } from './definition.ts'
 import { toolDefinition } from './definition.ts'
 import { IdleEdgeCompactionError, compactOnIdleEdge, idleEdgeLostError, isIdleClaimFailure } from '../idle-compact.ts'
-import { measureCold, measureResident } from '../measure.ts'
+import { refreshMeasurement } from '../view.ts'
 import { SLOT_RECORD } from '../records.ts'
 import type { SlotRecordData } from '../records.ts'
 import { describeRoles } from '../view.ts'
@@ -112,12 +112,9 @@ export function registerDispatchTools(ctx: Context, deps: ToolDeps): (() => void
 
       const existing = restart ? undefined : view.slot
       let measurement = roster.measurementOf(roleId)
-      if (existing !== undefined && view.resident === undefined) {
-        const cold = await measureCold(ctx, SessionId(existing.childId), exec.signal)
-        if (cold !== undefined) {
-          measurement = cold
-          roster.setMeasurement(roleId, cold)
-        }
+      if (existing !== undefined) {
+        const fresh = await refreshMeasurement(ctx, roster, roleId, SessionId(existing.childId), view.resident, exec.signal)
+        measurement = fresh ?? measurement
       }
       const usage = resolveUsage(view.role, deps.config, measurement)
       if (existing !== undefined && usage.band === 'over' && !force) {
@@ -289,11 +286,11 @@ export function registerDispatchTools(ctx: Context, deps: ToolDeps): (() => void
         compactedAgent = outcome.agent
       }
 
-      // The compaction appended its markers to the child's log, so the seq-keyed estimate is
-      // stale by construction and this re-measures the shrunken surface. The Agent still holds
-      // the session even after the maintenance slot is released.
-      measureResident(ctx, roster, roleId, compactedAgent)
-      const after = resolveUsage(view.role, deps.config, roster.measurementOf(roleId))
+      // Read the shrunken surface through the shared source, so the number this call reports is
+      // exactly what the next `role_list` (and the gate) will read. The Agent still holds the
+      // session even after the maintenance slot is released.
+      const measured = await refreshMeasurement(ctx, roster, roleId, childId, compactedAgent, exec.signal)
+      const after = resolveUsage(view.role, deps.config, measured ?? roster.measurementOf(roleId))
       const numbers = after.budgetTokens === undefined ? '' : ` Context ${formatOccupancy(after)}.`
       const summary = result === null
         ? `Nothing to compact for role "${roleId}" (child ${childId}).${numbers}`

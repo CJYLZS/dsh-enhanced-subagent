@@ -10,11 +10,11 @@ Status: implemented
 
 ## Decision
 
-统一口径为**下一次请求的估算**，三处（闸门、通知、`role_list`）共用同一份测量：
+统一口径为**下一次请求的估算**，并统一到**单一来源**：
 
-- 常驻：`ctx.tokenMeter.measure(session).totalTokens`——引擎判自己的阈值用的是同一个数。它是 O(surface)，所以**按 child session 的 `seq` 缓存**，只在有新事件（含压缩标记）时重算；装配一轮多次读不重复计费。
-- 冷：`observeSession` 的 `projections.values.contextPressure.projectedTokens`，缺失才退回 `pressureTokens`（同为免费读取）。
-- 压缩成功后立刻用返回的 Agent 重测：压缩追加了标记、`seq` 已变，缓存必失效，数字随 surface 下降。
+- 默认（常驻与冷会话一样）：`ctx.sessionQuery.observeSession(id, { projectionMode: 'all' })` 的 `projections.values.contextPressure.projectedTokens`，缺失才退回同投影里的 `pressureTokens`。契约本来就是 live or prepared，所以常驻不需要另一条读法。
+- 兜底：profile 没挂 `sessionQuery`、或投影读不出数字时，才在常驻 Agent 上用 `ctx.tokenMeter.measure(session).totalTokens`（窗口取 `contextPressure(session).contextWindow`）。两种来源实测会相差约 1k（同一次压缩后 8k vs 7k），所以不能让它们同时给同一个状态报数。
+- 压缩成功后立刻重读投影并写回：`role_compact` 的回报与紧随其后的 `role_list` 因此逐字一致（实测 `7k/9k (79%)` 两次相同）。
 
 绑定记录里的 `pressureTokens?` / `contextWindow?` 不再写入、也不再参与判定：它们是早期版本写的样本口径，跨进程读取会把旧数字当成本轮测量。
 
@@ -23,11 +23,13 @@ Status: implemented
 - **继续用 `pressureTokens`，压缩后清掉缓存**：清缓存不会产生新样本，`pressureTokens` 依旧不变；问题不在缓存而在口径。否决。
 - **压缩后把测量置为 unknown，等下一次请求重新采样**：`unknown` 不触发拒绝（band 未知），闸门会放行，但同一份会话里会出现"压完先 unknown、跑一次再 over"的抖动，且 unknown 期间通知没有数字。否决。
 - **对样本按压缩比例做近似折减**：等于自己造一个宿主没有的数字，无法与 `role_list`、引擎阈值对齐。否决。
-- **常驻每次装配都 `measure()`**：O(surface) 在每个 step 的 section + runtime-context + 工具里各跑一遍。按 `seq` 缓存即可。否决。
+- **常驻用 `measure()`、冷用投影（两套来源）**：两种读法对同一状态会差约 1k（实测压缩后 8k vs 7k），模型先看到 88%、紧接着看到 75%，会误判成“还得再压一次”。收敛到投影后两处逐字一致；`measure()` 只当投影不可用时的兜底。否决。
+- **按 child session 的 `seq` 缓存常驻估算**：那是在两套来源并存时为 O(surface) 付的账。单源之后装配读的是快照、工具调用各 await 一次投影读，缓存与失配逻辑没有存在的必要，删掉。否决。
 
 ## Consequences
 
 - 压缩带来的下降立即可见：实测同一角色 `12k/9k (130%, over)` → 压缩 → `7k/9k (75%, watch)`，随后的 `role_dispatch` 无需 `force` 通过。`projectedTokens` 在本宿主上确实随压缩下降（不是近似值）。
-- 常驻路径的实时估算与冷读投影可能相差几个百分点（实测压缩后立刻读 8k，下一次冷读 7k）：两者都锚在最近样本上，只是重定价的输入略有差异；判 band 都用同一个口径，不存在"一处 over、一处 watch"。
-- 缓存以 `seq` 为键，任何新事件都会重算；代价是每次新事件一次 O(surface) 测量，与引擎自己每步一次量级相同。
+- 只有一个来源，所以同一个动作不会出现两个数字：实测 `role_compact` 回报 `Context 7k/9k (79%)`，紧接着的 `role_list` 也是 `7k/9k (79%)`。
+- 提示装配是同步的，读的是上次写入的快照（同一来源）；工具调用各自 await 一次投影读。压缩后的快照由 `role_compact` 写入，子代理 settle 时由 `agent/status` 监听异步补写。
+- 没有缓存：投影读本身就是一次 observation，成本可接受，"失效逻辑"整块删掉了。
 - 早期会话里的 slot 记录仍带旧字段；读取时忽略，不需要迁移。

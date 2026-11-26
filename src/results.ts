@@ -9,13 +9,14 @@
  *
  * Activation-level lifecycle events are not enough: a resident role keeps one
  * activation across many assignments, so `subagent/end` fires once per child,
- * not once per result.
+ * not once per result. The measurement itself is read from the projection, the
+ * same source every other surface uses.
  *
  * @module dsh-enhanced-subagent/results
  */
 
 import type { Context } from '@deepseek-ai/cordis'
-import { measureResident } from './measure.ts'
+import { measureChild } from './measure.ts'
 import type { RosterStore } from './roster.ts'
 
 /**
@@ -30,7 +31,15 @@ export function trackResults(ctx: Context, roster: RosterStore): void {
     for (const state of roster.cached()) {
       for (const role of state.roles()) {
         if (state.slot(role.roleId)?.childId !== childKey) continue
-        state.noteResult(role.roleId, measureResident(ctx, state, role.roleId, payload.agent))
+        const agent = payload.agent
+        state.noteResult(role.roleId, undefined)
+        // The projection read is asynchronous; cache it when it lands so the next assembly
+        // and `role_list` report the same source. A rejection is a missing number, not a failure.
+        void measureChild(ctx, agent.id, agent)
+          .then(measurement => {
+            if (measurement !== undefined) state.setMeasurement(role.roleId, measurement)
+          })
+          .catch(() => {})
         return
       }
     }

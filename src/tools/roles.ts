@@ -16,11 +16,10 @@ import { ENGINE_DEFAULT_THRESHOLD_RATIO } from '../config.ts'
 import { formatOccupancy } from '../budget.ts'
 import { roleIdProblem, splitRoute } from '../card.ts'
 import { hostDrainChildren } from '../host.ts'
-import { measureCold } from '../measure.ts'
 import { REMOVED_RECORD, ROLE_RECORD } from '../records.ts'
 import type { RoleRecordData } from '../records.ts'
 import type { RoleView } from '../view.ts'
-import { describeRoles } from '../view.ts'
+import { describeRoles, refreshMeasurement } from '../view.ts'
 import {
   ToolInputError,
   optionalInteger,
@@ -254,22 +253,19 @@ export function registerRoleTools(ctx: Context, deps: ToolDeps): (() => void)[] 
       rejectUnknownKeys('role_list', input, LIST_PARAMS)
       const roleId = optionalString('role_list', input, 'role')
       const roster = deps.roster.stateOf(agent.session)
-      let views = describeRoles(ctx, deps.config, roster)
-      if (roleId !== undefined) {
-        const selected = views.find(view => view.roleId === roleId)
-        if (selected === undefined) {
-          throw new ToolInputError('role_list', `unknown role "${roleId}"; ${knownRoles(views)}`)
-        }
-        // A cold child is measured by reading its persisted cut, never by waking it.
-        if (selected.slot !== undefined && selected.resident === undefined) {
-          const measured = await measureCold(ctx, SessionId(selected.slot.childId), exec.signal)
-          if (measured !== undefined) {
-            roster.setMeasurement(roleId, measured)
-            views = describeRoles(ctx, deps.config, roster)
-          }
-        }
+      const views = describeRoles(ctx, deps.config, roster)
+      if (roleId !== undefined && !views.some(view => view.roleId === roleId)) {
+        throw new ToolInputError('role_list', `unknown role "${roleId}"; ${knownRoles(views)}`)
       }
-      const reported = roleId === undefined ? views : views.filter(view => view.roleId === roleId)
+      // One source for every reader: read each slotted child's projection (live or prepared, never
+      // waking it) and publish it, so this list, the gate, and the notice agree.
+      for (const view of views) {
+        if (roleId !== undefined && view.roleId !== roleId) continue
+        const slot = view.slot
+        if (slot === undefined) continue
+        await refreshMeasurement(ctx, roster, view.roleId, SessionId(slot.childId), view.resident, exec.signal)
+      }
+      const reported = roleId === undefined ? describeRoles(ctx, deps.config, roster) : describeRoles(ctx, deps.config, roster).filter(view => view.roleId === roleId)
       const entries = reported.map(roleEntry)
       const lines = reported.map(roleLine)
       const summary = lines.length === 0 ? 'No roles are defined in this session.' : lines.join('\n')

@@ -83,6 +83,13 @@ describe('number formatting', () => {
   it('renders occupancy with and without a band suffix', () => {
     assert.equal(formatOccupancy({ band: 'watch', pressureTokens: 241_000, budgetTokens: 300_000 }), '241k/300k (80%)')
     assert.equal(formatOccupancy({ band: 'approaching', pressureTokens: 285_000, budgetTokens: 300_000 }, 'approaching'), '285k/300k (95%, approaching)')
+    assert.equal(formatOccupancy({ band: 'over', pressureTokens: 312_000, budgetTokens: 300_000 }), '312k/300k (104%)')
+  })
+
+  it('stops rendering percentages that carry no information', () => {
+    assert.equal(formatOccupancy({ band: 'over', pressureTokens: 8_000, budgetTokens: 1 }), '8k/1 (>999%)')
+    assert.equal(formatOccupancy({ band: 'over', pressureTokens: 3_000, budgetTokens: 1 }), '3k/1 (>999%)')
+    assert.equal(formatOccupancy({ band: 'over', pressureTokens: 999, budgetTokens: 1 }), '999/1 (>999%)')
   })
 })
 

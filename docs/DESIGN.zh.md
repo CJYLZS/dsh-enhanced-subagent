@@ -66,16 +66,18 @@ DSH 的官方委派模型是**一次一个子代理**：
 
 v1 **不做**这件事：读 catalog 需要 `ctx.subagents.listChildren`，而该方法在 0.2.1-rc.2 从发布线移除（只有 0.2.2 开发线重新加回），把它设成硬依赖会让插件在发布宿主上直接不可用。槽位丢失时 `role_dispatch` 按"没有槽位"处理（新建一个 child），旧 child 留在父会话的 catalog 里。
 
-### 3.5 宿主 API 的两个形态
+### 3.5 宿主 API 的差异面（按能力判定，不按版本推断）
 
-0.2.2 开发线与发布线的 `ctx.subagents` 有两处不一致，两者都必须能跑：
+`ctx.subagents` 有两处差异，插件对两种形态都必须能跑：
 
-| 面 | 发布线（≤ 0.2.3-alpha.2） | 0.2.2 开发线 / 桌面宿主 |
+| 面 | 只有旧形态 | 新旧都有 |
 |---|---|---|
-| `startActivation` 的任务字段 | 平铺在 spec 上（`prompt` / `parent` / `maxDepth` …） | 收进 `spec.request` |
+| `startActivation` 的任务字段 | 平铺在 spec 上（`prompt` / `parent` / `maxDepth` …） | 另收进 `spec.request` |
 | 单 child 释放 | 只有 `drainDescendants(parents)` | 另有 `drainChildren(parent, childIds)` |
 
-因此：派活构造的 spec 同时带平铺字段与 `request`（各自读自己认识的那一份，互不冲突）；`role_delete(stop: true)` 探测 `drainChildren`，宿主没有时只 `interrupt` 并在结果里说明"无法只释放这一个 child"——绝不用 `drainDescendants` 顶替，那会连带停掉同父会话的其它角色。
+**实测**：0.2.2-rc.5 上 `drainChildren` 不存在（`role_delete(stop: true)` 返回 `released: false`），0.2.2 开发线上存在——所以判据必须是运行时探测，不是版本号，否则会误以为"0.2.2 一定有"。
+
+做法：派活构造的 spec 同时带平铺字段与 `request`（各自读自己认识的那一份，互不冲突）；`role_delete(stop: true)` 探测 `drainChildren`，没有时只 `interrupt` 并在结果里说明"无法只释放这一个 child"——绝不用 `drainDescendants` 顶替，那会连带停掉同父会话的其它角色。
 
 ## 4. 工具面（六个）
 
@@ -115,9 +117,14 @@ Task:
 ### 4.3 `role_compact`
 
 1. 取槽位；无槽位 → 报错（先派活）；
-2. 常驻 → `ctx.compaction.compactNow(agent, signal)`；
-3. 冷且无 `resume` → 报错并给两条出路（先派活 / 传 `resume`）；
-4. 冷且 `resume: true` → 发一条维护消息唤醒，等它空闲（上限 `wakeTimeoutMs`），再 `compactNow`；成本是**一次总结请求 + 一个确认回合**，返回值里标明 `wokeChild`。
+2. 子代理**在跑** → 拒绝（不允许任务中途压缩）；
+3. 常驻且空闲 → `ctx.compaction.compactNow(agent, signal)`；
+4. 冷且无 `resume` → 报错并给两条出路（先派活 / 传 `resume`）；
+5. 冷且 `resume: true` → 先订阅 `agent/status`，再发一条维护消息唤醒；收到该 child 的 `idle` 事件时，**在事件处理器里同步**调用 `compactNow`，然后把它的 promise 交出去等结果。成本是**一次总结请求 + 一个确认回合**，返回值里标明 `wokeChild`。
+
+**为什么必须同步占槽**：宿主自己在同一个 idle 边缘结算——`subagent` manager 的 `watchLocalSettlement` 在 `await whenIdle()` 之后还有若干 `await` 才调用 `agent.runMaintenance` 关闭 activation。`runMaintenance` 是**同步占槽**的，先占者拥有该 idle 阶段：抢到 → 压缩期间 Agent 不会被释放，压缩能跑完；抢输 → `compactNow` 抛 `busy`，宿主的重试只是它自己的重试，插件立即返回明确的 `not-resident` 失败并给出重试路径，**绝不**退化成等到 `wakeTimeoutMs`。
+
+据此 `wakeTimeoutMs` 只兜"没有 idle 事件"这一种情况，超时文案区分"见到过 `running` 但没等到 idle"与"从未收到任何状态变化"（后者说明宿主没把 child 恢复成常驻 Agent）。
 
 ## 5. 官方工具守卫
 
@@ -228,7 +235,9 @@ budget = role.budgetTokens
 | 情况 | 表现与出路 |
 |---|---|
 | 超预算派活 | 工具拒绝，提示先 `role_compact` 或 `force` |
-| 冷子代理要压缩 | 拒绝，提示"先派活"或 `resume: true` |
+| 冷子代理要压缩、无 `resume` | 拒绝，提示"先派活"或 `resume: true` |
+| 等到 idle 边缘但维护槽被宿主抢先 | 立即报 `not-resident`（带 claim 原因与重试路径），不等待 |
+| `resume` 后宿主从未恢复出本地 Agent | 等到 `wakeTimeoutMs` 后报"没有任何状态变化"，并区分于"仍在跑" |
 | 未挂压缩后端 | `role_compact` 报错，不静默降级 |
 | 未挂 `tokenMeter` / `sessionQuery` | 测量缺失：通知只给状态不给数字，`role_list` 标 `unknown` |
 | 宿主缺 `appendPluginRecord` | 加载即失败，带版本号说明 |
@@ -240,7 +249,7 @@ budget = role.budgetTokens
 ## 11. 已知限制与延后
 
 - **会话级隔离**：新会话要重建角色。`role_export` / `role_import` 延后。
-- **不自动唤醒压缩**：v1 只在常驻时压缩；唤醒式压缩需显式 `resume`。
+- **不自动唤醒压缩**：v1 只在常驻空闲或显式 `resume` 的 idle 边缘压缩；不会因为到点而自己压。
 - **不绑定工具集/skill**：v1 只有 persona；精确的工具集需要角色绑定 agent preset，延后。
 - **不接管官方工具名**：`allow` 档下无法保证模型使用角色工具。
 - **不跨进程**：同一 profile 单进程假设，与 DSH 现状一致。

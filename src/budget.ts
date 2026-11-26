@@ -117,6 +117,15 @@ export function formatTokens(tokens: number): string {
 }
 
 /**
+ * Highest occupancy percentage rendered before it stops carrying information.
+ *
+ * A one-token budget yields figures such as `777300%`, which say nothing a
+ * reader can act on; past this bound the share is reported as `>999%` and the
+ * band keeps carrying the meaning.
+ */
+export const MAX_RENDERED_PERCENT = 999
+
+/**
  * Render occupancy as `241k/300k (80%)` or, with a suffix, `241k/300k (80%, watch)`.
  * @param usage - usage whose budget and pressure are known.
  * @param suffix - optional band suffix.
@@ -126,7 +135,8 @@ export function formatOccupancy(usage: RoleUsage, suffix?: string): string {
   const pressure = usage.pressureTokens ?? 0
   const budget = usage.budgetTokens ?? 0
   const percent = budget > 0 ? Math.round((pressure / budget) * 100) : 0
-  const tail = suffix === undefined ? `${percent}%` : `${percent}%, ${suffix}`
+  const share = percent > MAX_RENDERED_PERCENT ? `>${MAX_RENDERED_PERCENT}%` : `${percent}%`
+  const tail = suffix === undefined ? share : `${share}, ${suffix}`
   return `${formatTokens(pressure)}/${formatTokens(budget)} (${tail})`
 }
 

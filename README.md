@@ -71,7 +71,7 @@ Typical flow:
 ## Known limitations
 
 - Roles are not shared across sessions.
-- A cold child cannot be compacted (compaction needs a resident Agent); `role_compact({ resume: true })` wakes it first, costing one summary request plus one acknowledgement turn.
+- A cold child has no resident Agent. `role_compact({ resume: true })` wakes it and compacts at the idle edge of that wake turn — on hosts that release a child between turns, that edge is the only moment a live agent exists. It costs one summary request plus one acknowledgement turn, and a lost race against the host's own settlement reports `not-resident` instead of waiting.
 - Resident roles consume `maxActiveSubagents` slots (8 by default).
 - v1 supports persona and budget only — no per-role tool sets or skills.
 

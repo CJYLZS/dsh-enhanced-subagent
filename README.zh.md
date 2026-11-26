@@ -78,7 +78,7 @@ dsh plugin --profile <你的 profile> add /absolute/path/to/lib/dsh-enhanced-sub
 ## 已知限制
 
 - 角色不跨会话共享。
-- 冷子代理不能直接压缩（压缩需要常驻 Agent）；`role_compact({ resume: true })` 会先唤醒它，代价是一次总结请求加一个确认回合。
+- 冷子代理没有常驻 Agent：`role_compact({ resume: true })` 会唤醒它，并在这次唤醒回合的 idle 边缘压缩——在"回合结束就释放 child"的宿主上，那是唯一存在常驻 Agent 的时刻。代价是一次总结请求加一个确认回合；抢不到那个边缘时立即报 `not-resident`，不会干等。
 - 常驻角色占用 `maxActiveSubagents`（默认 8）的名额。
 - v1 只有 persona 与预算，不支持"角色绑定工具集 / skill"。
 

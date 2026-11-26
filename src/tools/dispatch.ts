@@ -11,19 +11,21 @@
  */
 
 import type { Context } from '@deepseek-ai/cordis'
+import type { Agent } from '@deepseek-ai/dsh-agent'
+import type { CompactionResult } from '@deepseek-ai/dsh-compaction'
 import type { SessionId as SessionIdType } from '@deepseek-ai/dsh-session'
 import { SessionId, appendPluginRecord } from '../session-api.ts'
 import { formatOccupancy, resolveUsage } from '../budget.ts'
 import { renderRoleCard, splitRoute } from '../card.ts'
 import type { ToolDeps } from './definition.ts'
 import { toolDefinition } from './definition.ts'
+import { IdleEdgeCompactionError, compactOnIdleEdge, idleEdgeLostError, isIdleClaimFailure } from '../idle-compact.ts'
 import { measureCold, measureLive } from '../measure.ts'
 import { SLOT_RECORD } from '../records.ts'
 import type { SlotRecordData } from '../records.ts'
 import { describeRoles } from '../view.ts'
 import { startChild } from '../activation.ts'
 import { textContent } from '../host.ts'
-import { waitForChildIdle } from '../wake.ts'
 import {
   ToolInputError,
   optionalBoolean,
@@ -188,10 +190,10 @@ export function registerDispatchTools(ctx: Context, deps: ToolDeps): (() => void
     name: 'role_compact',
     // The wake wait is bounded by configuration; this deadline covers the summary request after it.
     timeoutMs: deps.config.wakeTimeoutMs + 60_000,
-    description: 'Compact one role\'s child context on your decision, between assignments. A resident child is'
-      + ' compacted directly; a cold child has no live agent to compact, so it is refused unless "resume" is true,'
-      + ' which wakes it first (one summary request plus one acknowledgement turn). Compaction costs a real model'
-      + ' request and discards the child\'s prompt cache.',
+    description: 'Compact one role\'s child context on your decision, between assignments. A resident idle child'
+      + ' is compacted directly; a cold child is refused unless "resume" is true, which wakes it and compacts it the'
+      + ' moment that maintenance turn goes idle (on hosts that release a child between turns, that edge is the only'
+      + ' moment a live agent exists). Compaction costs a real model request and discards the child\'s prompt cache.',
     parameters: {
       type: 'object',
       additionalProperties: false,
@@ -230,9 +232,26 @@ export function registerDispatchTools(ctx: Context, deps: ToolDeps): (() => void
         )
       }
       const childId = SessionId(view.slot.childId)
+      const childKey = String(childId)
+      if (view.resident !== undefined && view.running) {
+        throw new Error(`role_compact: role "${roleId}" is still running; compact it after its current assignment,`
+          + ' not in the middle of one')
+      }
+
       let wokeChild = false
-      let resident = view.resident
-      if (resident === undefined) {
+      let result: CompactionResult | null
+      let compactedAgent: Agent
+      if (view.resident !== undefined) {
+        // Resident and idle: claim its idle phase and compact directly.
+        try {
+          result = await compaction.compactNow(view.resident, exec.signal)
+        } catch (error) {
+          throw isIdleClaimFailure(error)
+            ? idleEdgeLostError(roleId, childKey, error)
+            : new IdleEdgeCompactionError(roleId, childKey, error)
+        }
+        compactedAgent = view.resident
+      } else {
         if (!resume) {
           throw new ToolInputError(
             'role_compact',
@@ -242,15 +261,36 @@ export function registerDispatchTools(ctx: Context, deps: ToolDeps): (() => void
           )
         }
         wokeChild = true
-        await ctx.subagents.sendMessage(agent, childId, textContent(maintenancePrompt(roleId)), { signal: exec.signal })
-        resident = await waitForChildIdle(ctx, childId, exec.signal, deps.config.wakeTimeoutMs)
-      } else if (view.running) {
-        throw new Error(`role_compact: role "${roleId}" is still running; compact it after its current assignment,`
-          + ' not in the middle of one')
+        // Subscribe first: the idle edge can arrive while the wake message is still in flight, and the
+        // compaction must be started inside that event handler to win the child's idle phase.
+        const cancelled = new AbortController()
+        const edge = compactOnIdleEdge<Agent>({
+          roleId,
+          childId: childKey,
+          timeoutMs: deps.config.wakeTimeoutMs,
+          signal: AbortSignal.any([exec.signal, cancelled.signal]),
+          watch: handler => ctx.on('agent/status', (payload) => {
+            handler({ agent: payload.agent, agentId: String(payload.agent.id), status: payload.status })
+          }),
+          compact: idleAgent => compaction.compactNow(idleAgent, exec.signal),
+        })
+        try {
+          await ctx.subagents.sendMessage(agent, childId, textContent(maintenancePrompt(roleId)), { signal: exec.signal })
+        } catch (error) {
+          const reason = error instanceof Error ? error.message : String(error)
+          cancelled.abort(new Error(reason))
+          // The wake failed, so the pending edge promise is superseded; keep it from surfacing as unhandled.
+          void edge.catch(() => {})
+          throw new Error(`role_compact: could not wake child ${childId} of role "${roleId}" for compaction: ${reason}`)
+        }
+        const outcome = await edge
+        result = outcome.result
+        compactedAgent = outcome.agent
       }
 
-      const result = await compaction.compactNow(resident, exec.signal)
-      const measurement = measureLive(ctx, resident)
+      // The Agent still holds the child's session log, so measuring after the maintenance slot is
+      // released still reflects the compression that just landed.
+      const measurement = measureLive(ctx, compactedAgent)
       if (measurement !== undefined) roster.setMeasurement(roleId, measurement)
       const after = resolveUsage(view.role, deps.config, roster.measurementOf(roleId))
       const numbers = after.budgetTokens === undefined ? '' : ` Context ${formatOccupancy(after)}.`

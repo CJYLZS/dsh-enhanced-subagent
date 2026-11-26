@@ -1,0 +1,19 @@
+# dsh-enhanced-subagent bundle patch: one row, no official row takeover.
+#
+# The plugin adds its own tool names (`role_*`, `subagent_once`), one prompt
+# section, one runtime-context contribution, and one tool guard. It never
+# registers a name the official delegation tools already own, so the row needs
+# no `disabled: true` above it and no preset edit.
+- insert:
+    - id: enhanced-subagent
+      name: 'dsh-enhanced-subagent'
+      config:
+        # Backend used to start a role's first subagent.
+        provider: spawn
+        # Share of the routed model window treated as a role's context budget.
+        # Must stay below the compaction engine's thresholdRatio (0.8 by default),
+        # so the parent acts before the child compacts itself mid-task.
+        budgetRatio: 0.5
+        # `guide` refuses the official `subagent` tool while this session has
+        # roles and points at role_dispatch / subagent_once; `allow` only advises.
+        officialSubagent: guide

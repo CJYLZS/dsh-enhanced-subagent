@@ -1,0 +1,87 @@
+# dsh-enhanced-subagent
+
+给 DeepSeek Harness 的子代理加"角色"：主 agent 建一次，之后一直派给同一个子代理，并且在合适的时机自己决定压缩它的上下文。
+
+> **状态：设计定稿，实现未落地。** 目录结构与文档已就位，`src/` 尚未开始。当前版本不可安装。
+
+[English](README.md) · 简体中文
+
+## 它解决什么
+
+DSH 官方的委派是"一次一个子代理"：
+
+- `subagent` 每次调用都新建一个 child；想复用，得自己记住那串 UUID；
+- 主会话一压缩，手里的 UUID 就没了，于是又开一个同类的子代理，上下文从头再来；
+- 子代理会在自己的步骤边界按阈值（默认窗口 80%）**自动**压缩，主 agent 拦不住，任务中途被打断。
+
+本插件把**复用**变成默认工作单位：
+
+| 没有它 | 有它 |
+|---|---|
+| 每次派活开新子代理 | 一个角色一个子代理，跨任务复用 |
+| 靠 UUID 找上次那个 | 靠角色名（`code-reviewer`）寻址 |
+| 不知道子代理还剩多少上下文 | 每次返回都带用量，越线前有提醒 |
+| 压缩由子代理自己触发，可能在任务中途 | 预算压在主 agent 手里，任务之间压 |
+
+## 安装
+
+```sh
+# Web / CLI profile
+dsh plugin --profile <你的 profile> add /absolute/path/to/lib/dsh-enhanced-subagent
+```
+
+安装后重启该 profile。插件只新增工具名，不覆盖官方 `subagent`，因此可以和现有委派工具并存。
+
+## 工具
+
+| 工具 | 作用 |
+|---|---|
+| `role_create` | 建/改角色：id、用途描述、persona、可选模型路由/预设/预算 |
+| `role_list` | 列出角色、槽位状态与上下文预算；传 `role` 看单个角色的完整测量 |
+| `role_dispatch` | 派活：第一次建子代理，之后续同一个会话 |
+| `role_compact` | 按主 agent 的决定压缩该角色；冷子代理需显式 `resume` |
+| `role_delete` | 删除角色（不删子会话；默认不停在跑的子代理） |
+| `subagent_once` | 一次性子代理（角色不合适时用，语义对齐官方 `subagent`） |
+
+典型流程：
+
+1. 主 agent 发现某类任务会重复 → `role_create({ id: "code-reviewer", description: "…", persona: "…" })`；
+2. 派活 → `role_dispatch({ role: "code-reviewer", task: "…" })`；
+3. 子代理完成后主 agent 收到通知，通知里带这次返回后的上下文用量；
+4. 快到预算时通知会提醒，主 agent 在任务批次之间 `role_compact`；
+5. 超过预算后 `role_dispatch` 直接拒绝，除非显式 `force`。
+
+## 行为要点
+
+- **会话级**：角色属于创建它的会话，新会话不继承（v1 不做导入导出）。
+- **预算低于引擎阈值**：默认预算为窗口的 50%，`compaction-basic` 默认 80% 才自动压缩——主 agent 有缓冲时间先动手。
+- **角色卡每次重贴**：每次派活都带一行角色身份，子代理自己被压缩后也不会忘记自己是谁。
+- **不接管官方工具**：会话里已有角色时，官方 `subagent` 会被拦下并指路（可配 `allow` 关闭）；`subagent_fork` 不受影响。
+
+## 配置
+
+写在 profile 的 `cordis.patch.yml`（或插件设置）里：
+
+```yaml
+- id: enhanced-subagent
+  config:
+    provider: spawn          # 起角色的后端
+    budgetRatio: 0.5         # 预算占窗口比例
+    budgetTokens: 300000     # 或用绝对预算覆盖
+    watchRatio: 0.75         # watch 档起点（相对预算）
+    approachRatio: 0.9       # approaching 档起点
+    officialSubagent: guide  # guide | allow
+    maxRoles: 32
+    wakeTimeoutMs: 120000
+```
+
+## 已知限制
+
+- 角色不跨会话共享。
+- 冷子代理不能直接压缩（压缩需要常驻 Agent）；`role_compact({ resume: true })` 会先唤醒它，代价是一次总结请求加一个确认回合。
+- 常驻角色占用 `maxActiveSubagents`（默认 8）的名额。
+- v1 只有 persona 与预算，不支持"角色绑定工具集 / skill"。
+
+## 开发
+
+见 [`AGENTS.md`](AGENTS.md)（常驻规则）、[`docs/DESIGN.zh.md`](docs/DESIGN.zh.md)（设计）、[`.agents/notes/`](.agents/notes/README.md)（决定记录）。

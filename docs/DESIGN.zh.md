@@ -1,0 +1,234 @@
+# 设计：dsh-enhanced-subagent
+
+> 状态：设计定稿，实现未落地。改动本文件时同步 `AGENTS.md` 的常驻规则与 `.agents/notes/` 的决定记录；三处不要复述同一件事。
+
+## 1. 问题
+
+DSH 的官方委派模型是**一次一个子代理**：
+
+- `subagent` 每次调用都新建一个 child，复用它必须记住 UUID 再 `send_message`；
+- 父会话自己一压缩，手里那串 UUID 就没了（生态里 `dsh-compaction-carryover` 就是为补这个洞存在的）；
+- 子代理会在**自己的步骤边界**按 `compaction-basic` 的阈值（默认 `thresholdRatio 0.8`）自动压缩，父代理拦不住，任务中途被打断；
+- 官方 `maxActiveSubagents`（默认 8）只管同时存活数，不管"这个会话一共开了多少个子代理、每个还剩多少上下文"。
+
+结论：让子代理可复用，必须同时解决**名字**、**预算**、**时机**三件事。本插件只做这三件，不新增运行时。
+
+## 2. 概念
+
+| 概念 | 定义 | 不是什么 |
+|---|---|---|
+| **role** | 一个有名字、可寻址、可复用的子代理**槽位**：id + 描述 + persona + 可选的模型路由/预设/预算 | 不是新 provider，不是新生命周期，不是 preset 的替代品 |
+| **slot** | role 与一个具体 child session 的绑定，属于**某个父会话** | 不是跨会话共享的资源 |
+| **budget** | 这个 role 的上下文预算（token） | 不是引擎的压缩阈值（必须低于它） |
+| **band** | budget 占用的档位：`quiet` / `watch` / `approaching` / `over` | 不是动作，只是措辞与通知的开关 |
+| **result count** | 这个 role 已经收到过多少个任务 | 不是"任务是否完成"（那只有模型知道） |
+
+角色是**给模型看的外形**，子代理是**实现**。没有角色概念也能做复用，但模型就得记住一串 UUID；有角色概念，压缩、跨任务、跨轮次都还认得它。
+
+## 3. 数据模型
+
+### 3.1 会话级 plugin record
+
+角色与槽位**只写进父会话的日志**，用 DSH 的 plugin record 机制（`appendPluginRecord` / `pluginRecordOf`，`plugin:` 前缀、`ignorable`、log-only）。
+
+| 记录类型 | 载荷 | 语义 |
+|---|---|---|
+| `plugin:enhanced-subagent/role` | `{ roleId, description, persona?, model?, preset?, budgetTokens?, budgetRatio?, maxDepth?, createdAt, updatedAt }` | upsert：同 id 以最后一条为准 |
+| `plugin:enhanced-subagent/slot` | `{ roleId, childId, assigned, createdAt, updatedAt, pressureTokens?, contextWindow? }` | upsert：父会话 × roleId 唯一 |
+| `plugin:enhanced-subagent/removed` | `{ roleId, removedAt }` | 墓碑：解绑该 role 的槽位，读取时折叠掉 |
+
+**折叠规则**：按 seq 顺序扫描，维护 `roles: Map` 与 `slots: Map`；`removed` 生效后把该 roleId 从两者删除。读取只认折叠结果，不做"落盘快照"。
+
+### 3.2 为什么是日志，不是文件
+
+| 方案 | 结果 |
+|---|---|
+| 工作区文件（`<cwd>/.dsh/...`） | 跨会话天然共享，但要处理并发写、漂移、"文件改了但会话没记"；而且父会话压缩后无法从日志重建名册 |
+| 塞进对话历史（一条用户消息） | 会被压缩摘要掉；模型可见内容与实际状态会分叉 |
+| **plugin record** | 会话级隔离天然成立；resume / replay 精确还原；**父会话压缩不影响**（压缩只替换 surface 节点，log-only 记录留在原始日志里）；append-only，无并发写 |
+
+代价：不能跨会话共享（v1 有意如此），删除只能靠墓碑。
+
+### 3.3 宿主依赖（对 `0.2.2-rc.5` 实测）
+
+| 包 | 依赖的导出 | 核实结果 |
+|---|---|---|
+| `@deepseek-ai/dsh-session` | `appendPluginRecord`、`pluginRecordOf`、`PluginRecordMap` | 均在 `lib/types/index.d.ts` 中 |
+| `@deepseek-ai/dsh-tools` | `ToolDefinition`、`ToolGuard` | `ToolGuard = (exec) => string \| ToolGuardDenial \| undefined`，`ToolGuardDenial = { reason, info? }` |
+
+加载时仍要检查 `appendPluginRecord`：宿主低于地板版本必须带版本号报错退出，不静默降级。
+
+### 3.4 槽位的兜底推导
+
+`subagent/catalog` 已经记录了父会话的直接子代理成员，且本插件派活时把 label 写成 `role:<id>`。因此槽位记录丢失时（插件中途安装、记录损坏）可以从 catalog 反推"这个 role 上一次绑的是哪个 child"。这是**兜底**，不是主路径。
+
+## 4. 工具面（六个）
+
+| 工具 | 作用 | 关键参数 | 失败模式 |
+|---|---|---|---|
+| `role_create` | 建/改角色；同 id 覆盖，**保留槽位** | `id, description, persona?, model?, preset?, budget_tokens?, budget_ratio?, max_depth?` | id 非法、超出 `maxRoles`、预算越界 |
+| `role_list` | 概览；传 `role` 时返回该角色的完整测量 | `role?` | 未知 role |
+| `role_dispatch` | 派活：首次建子代理，之后续同一会话 | `role, task, force?, restart?` | 超预算且无 `force`、未知 role、子会话不可恢复 |
+| `role_compact` | 按主代理的决定压缩 | `role, resume?` | 角色无槽位、冷子代理且无 `resume`、未挂压缩后端、等待超时 |
+| `role_delete` | 删角色（墓碑），可选停掉子代理 | `role, stop?` | 未知 role |
+| `subagent_once` | 一次性子代理（守卫的逃生门） | `description, prompt, cwd?` | 与官方 `subagent` 一致的启动失败 |
+
+### 4.1 角色卡
+
+每次派活都在消息头重复一次：
+
+```
+Role: <id> — <description>
+<persona，若有>
+
+Task:
+<task>
+```
+
+理由：子代理自己的历史会被压缩，只写在首条消息里的角色会丢。重复的是一张卡片，不是整段对话。
+
+### 4.2 `role_dispatch` 的执行顺序
+
+1. 校验 role 存在；
+2. `restart: true` 时先解绑旧槽位；
+3. 有槽位则测量（常驻读活 Agent，冷读持久化），解析 budget，超线且无 `force` → **拒绝**；
+4. 有槽位 → `sendMessage`；无槽位 → `startActivation({ provider, label: 'role:<id>', delivery: 'parent' })`；
+5. 写 slot 记录，刷新通知快照。
+
+返回 `{ kind: 'started' | 'reused', roleId, childId }`，不等待执行结果。
+
+### 4.3 `role_compact`
+
+1. 取槽位；无槽位 → 报错（先派活）；
+2. 常驻 → `ctx.compaction.compactNow(agent, signal)`；
+3. 冷且无 `resume` → 报错并给两条出路（先派活 / 传 `resume`）；
+4. 冷且 `resume: true` → 发一条维护消息唤醒，等它空闲（上限 `wakeTimeoutMs`），再 `compactNow`；成本是**一次总结请求 + 一个确认回合**，返回值里标明 `wokeChild`。
+
+## 5. 官方工具守卫
+
+### 5.1 机制
+
+`ctx.tools.guard(exec => reason | ToolGuardDenial | undefined)`：只能拒绝、不能放行（monotonic），作用于**模型发起的工具调用**，插件内部直接调 `ctx.subagents.*` 不受影响。返回结构化拒绝（`{ reason, info }`），把稳定的错误码写进 `info`，不要只给一句裸字符串。
+
+### 5.2 策略
+
+| `officialSubagent` | 行为 |
+|---|---|
+| `guide`（默认） | 当前会话**已有角色**时拒绝官方 `subagent`，返回可执行指引：列出角色、指向 `role_dispatch`，并说明一次性任务用 `subagent_once`。会话还没有角色时**放行**（否则模型永远建不出第一个角色）。 |
+| `allow` | 只注入提示，不拦截。 |
+
+`subagent_fork` **不动**：它继承父会话上下文，角色给不了这个语义。
+
+### 5.3 为什么不做"接管/隐藏"
+
+工具是分层遮蔽的：官方 `subagent` 注册在 preset 层，比插件的全局层更内层，所以是它顶插件、不是插件顶它。要接管必须改 preset 行或 bundle patch——随用户 preset 结构变化而断裂，还会和同生态插件抢名字。守卫是等价目的下唯一可逆、无组成改动的方案。
+
+## 6. 提示层
+
+| 贡献 | 名字与位置 | 内容 |
+|---|---|---|
+| 系统提示段 | `enhanced-subagent:roles`，order = `TOOL_SUBAGENT + 1` | 约 4 句：有匹配角色就复用；某类任务会重复才建角色；派活前看预算；超预算先压不换人。固定成本，会话里没有角色时返回空串。 |
+| 运行时上下文 | `enhanced-subagent:budget`，order = `SUBAGENT_DELEGATION + 1` | 只在该会话有角色、且到达 `watch` 档位或刚返回结果时出现；按 `context.agent` 分辨调用者，子代理与无角色会话零成本。 |
+
+### 6.1 通知的五个版本
+
+时间条件写进句子，不做无条件祈使：
+
+| 状态 | 文本 |
+|---|---|
+| 刚返回 / 冷 / `watch` | `Role <id> returned (result #N). Context 241k/300k (80%). Do not compact between steps of the current task; compact once this role's assignments for the task are finished.` |
+| 刚返回 / 冷 / `approaching` | `… (95%, approaching). If this task still needs this role, compact after its current batch of assignments; if its part is finished, compact now.` |
+| `over` / 冷 | `… (over budget). role_dispatch will be refused until you compact it. Compact when its current task is finished; call role_compact(role: "<id>") then.` |
+| `over` / 常驻且在跑 | `Role <id> is over budget (312k/300k) and still running. Do not compact it now; compact as soon as it settles.` |
+| `watch` / 常驻在跑 | 不出现（跑完自然会有第一条） |
+
+**稳定性锚点**：文本只有在"又来了一次结果"或"档位/常驻态变化"时才变，所以快照去重会把没变化的轮次压掉、把每一次结果留下来——这正是"每次返回父代理都知道用量"的实现方式，而不是每轮刷一条。
+
+## 7. 预算与压缩
+
+### 7.1 预算解析
+
+```
+budget = role.budgetTokens
+      ?? config.budgetTokens
+      ?? round(contextWindow × (role.budgetRatio ?? config.budgetRatio))
+```
+
+`contextWindow` 来自路由模型；拿不到窗口就**没有预算**（不猜）。
+
+### 7.2 档位
+
+按 budget 的占用比例：
+
+| band | 条件 | 行为 |
+|---|---|---|
+| `quiet` | < 75% | 不出现 |
+| `watch` | ≥ 75% | 结果行里标 `watch` |
+| `approaching` | ≥ 90% | 追加"该压了"的条件句 |
+| `over` | ≥ 100% | 预告 `role_dispatch` 会被拒；调用即拒（除非 `force`） |
+
+默认 `budgetRatio 0.5`：`approaching` 落在窗口的 45%，离引擎 0.8 的自动压缩还有大段缓冲。
+
+### 7.3 与引擎的关系
+
+`compaction-basic` 在每个步骤边界跑 `compactIfNeeded`，策略按 provider/model 配置、**不按会话**。插件无法抬高某个子代理的阈值，所以只能更早介入；预算高于引擎阈值等于把决定权交还给引擎。
+
+### 7.4 测量来源
+
+| 子状态 | 读法 |
+|---|---|
+| 常驻 | `ctx.tokenMeter.contextPressure(agent.session)`，同步、无模型调用 |
+| 冷 | `ctx.sessionQuery.observeSession(id, { projectionMode: 'all' })` 取 `projections.values.contextPressure`，读后释放 lease，不唤醒 |
+
+两者都写进同一份内存快照；`session/event` 推、工具调用拉。
+
+## 8. 生命周期
+
+- **首次派活**：`startActivation` 建 child，label `role:<id>`，`delivery: 'parent'`；activation 的 `result` 自行 settle，父代理通过完成通知得知。
+- **后续派活**：`sendMessage(parent, childId, …)`；冷子代理由服务自动 cold-resume。
+- **settle**：更新快照，下一次父请求带上新的用量行。
+- **`restart`**：解绑槽位、新建 child（旧的留着由父会话自行决定）。
+- **`delete`**：墓碑 + 解绑；`stop: true` 时先 `interrupt` 再 `drainChildren`。**不删子会话**。
+- **容量**：常驻角色占用 `maxActiveSubagents` 槽位（默认 8）。角色越多，能同时开展的一次性子代理越少——这是角色复用的直接代价，README 要写。
+
+## 9. 配置
+
+| 键 | 默认 | 含义 |
+|---|---|---|
+| `provider` | `spawn` | 起角色的后端 |
+| `budgetRatio` | `0.5` | 未单独配置时的预算占比 |
+| `budgetTokens` | — | 绝对预算默认值 |
+| `watchRatio` | `0.75` | `watch` 档起点（相对 budget） |
+| `approachRatio` | `0.9` | `approaching` 档起点 |
+| `officialSubagent` | `guide` | 官方 `subagent` 的处置 |
+| `maxRoles` | `32` | 单会话角色上限 |
+| `wakeTimeoutMs` | `120000` | `role_compact(resume)` 等空闲的上限 |
+
+配置在 `apply()` 手工校验；未知键、越界值一律 fail loud。
+
+## 10. 失败模式
+
+| 情况 | 表现与出路 |
+|---|---|
+| 超预算派活 | 工具拒绝，提示先 `role_compact` 或 `force` |
+| 冷子代理要压缩 | 拒绝，提示"先派活"或 `resume: true` |
+| 未挂压缩后端 | `role_compact` 报错，不静默降级 |
+| 未挂 `tokenMeter` / `sessionQuery` | 测量缺失：通知只给状态不给数字，`role_list` 标 `unknown` |
+| 宿主缺 `appendPluginRecord` | 加载即失败，带版本号说明 |
+| 槽位指向不可恢复的子会话 | `role_dispatch` 报错并建议 `restart: true` |
+| 同角色并发派活 | 第二次为普通 `sendMessage`，由子代理 inbox 排序；不额外加锁 |
+| 父会话删除/归档 | 角色随之消失（会话级状态的预期行为） |
+
+## 11. 已知限制与延后
+
+- **会话级隔离**：新会话要重建角色。`role_export` / `role_import` 延后。
+- **不自动唤醒压缩**：v1 只在常驻时压缩；唤醒式压缩需显式 `resume`。
+- **不绑定工具集/skill**：v1 只有 persona；精确的工具集需要角色绑定 agent preset，延后。
+- **不接管官方工具名**：`allow` 档下无法保证模型使用角色工具。
+- **不跨进程**：同一 profile 单进程假设，与 DSH 现状一致。
+
+## 12. 验证计划
+
+**单元（`node --test`，不需要宿主）**：record 折叠与墓碑、band 判定、角色卡拼装、路由拆分（`provider/model`）、守卫判定（有无角色 / 工具名 / 子代理调用者）、五版通知文案的纯函数渲染。
+
+**真机（Web profile，独立 `DSH_HOME`）**：角色建好后跨轮次复用同一 child、结果后通知数字与 `role_list` 一致、越线后 `role_dispatch` 被拒、`role_compact` 冷/热两条路径、`role_delete` 后不再列出、父会话压缩后名册仍在、`officialSubagent: guide` 下官方工具被拒且 `subagent_once` 可用。

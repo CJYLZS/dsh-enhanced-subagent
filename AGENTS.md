@@ -1,0 +1,82 @@
+# AGENTS.md — dsh-enhanced-subagent
+
+本目录是 harness 仓库之外的外部 dsh 插件：harness 的 `.gitignore` 忽略 `lib/`，所以本目录**自己是一个 git 仓库**，构建产物 `lib/` 随仓库提交（安装时无需构建）。本文件只约束在 `lib/dsh-enhanced-subagent/` 里的工作；harness 仓库自身的规则不在此生效。
+
+## 改动之后的最小集合
+
+`pnpm run typecheck && pnpm test && pnpm run build`。最后一步在 `src/` 落地之后不能省：`lib/` 是提交进仓库的产物，不重新构建就会让仓库里的产物与源码不一致。
+
+## 文档地图（一个事实只有一个家）
+
+- **本文件**：常驻规则。每条 1–3 行，理由与实测链接到它自己的家，不在这里复述。
+- **[`.agents/notes/`](.agents/notes/README.md)**：决策记录。为什么这么定、放弃了什么、代价与验证。
+- **[`docs/DESIGN.zh.md`](docs/DESIGN.zh.md)**：当前设计——概念、数据模型、工具面、协议。决定随代码变，设计随事实变。
+- **[`README.md`](README.md) / [`README.zh.md`](README.zh.md)**：给用户看的用法（安装、工具表、能力边界）。
+- **`.prove/`**：真机探针与对拍产物，不是权威；权威是产生它的脚本与笔记。
+- **不要再建单一大文件**：逐轮进度写进 git 历史，已落地的决定写成一篇笔记。
+
+## 目标版本与依赖纪律
+
+- 按 harness checkout **0.2.2** 线开发与实测；`package.json` 的 peer 只写地板（`>=0.2.2-rc.1`），不封顶；dev 依赖精确钉版本。
+- **运行时只允许 import 一个 `@deepseek-ai/*` 包：`@deepseek-ai/dsh-session`**（为了 `appendPluginRecord` / `pluginRecordOf`）。其余能力（tools、agents、subagents、systemPrompt、tokenMeter、sessionQuery、compaction）一律通过 `ctx` 上的服务拿。原因：同一进程里出现第二份 `dsh-session` 会带走模块级的 plugin-record committer，第二份 `dsh-tools` 会带走调度 Symbol——两者都是**首次调用才炸**的静默故障。
+- 除那一个包以外，`@deepseek-ai/*` 只做 **type-only import**（`import type`），构建产物里不留任何宿主模块引用。
+- **不导出 `Config` schema**。配置在 `apply()` 里手工校验、缺键/越界一律 fail loud。理由：schemastery 会成为第二份副本，而且设置外壳会用 `new Schema(JSON.parse(JSON.stringify(Config)))` 重建 schema，重建时 `transform` 之类可执行校验里的模块级名字不存在。
+- 插件加载时先确认 `appendPluginRecord` 可用；宿主版本不支持就带着版本号报错退出，**不静默降级**到"看起来能用但角色记不住"的状态。
+
+## 生命周期纪律
+
+- 每条 `ctx.tools.register(...)`、`ctx.tools.guard(...)`、`ctx.systemPrompt.section/context(...)` 返回的 disposer 都必须进 `ctx.effect`。注册表比插件 fiber 活得久，丢 disposer 的缺陷只在**第二次 `apply()`**（HMR、重载、`replace`）时现形。
+- 守卫只能拒绝、不能放行，且作用于**模型发起的工具调用**；插件内部直接调 `ctx.subagents.*` 不经过守卫。改守卫前先确认它不会误伤 workflow / agent-teams 这类直接调服务的消费方。
+- 角色与槽位是**父会话的状态**：绑定键是 `parentSessionId`，消息权威仍是 DSH 的精确邻接规则（只有直接父可以给直接可续子代理发消息）。跨会话共享不在 v1 范围内。
+
+## 模型可见表面的纪律
+
+- 工具描述、工具结果、runtime-context 贡献都是模型可见内容：**prefix 稳定**，只有语义变化才追加新快照；不要把它们做成"每轮都变一个数字"。
+- **每次派活都重复角色卡**（`Role: <id> — <description>` + persona）。子代理自己的历史会被压缩，只写在第一条消息里的角色会丢。
+- 预算通知**按状态分版**，不做无条件祈使：任务边界写进句子里（"task 结束再压"），越线才说后果（"下一次 role_dispatch 会被拒绝"）。
+- 数字口径必须同源同词：自动通知、`role_list`、`role_compact` 的结果里，测得的 token、窗口、budget、band 用同一套词，别在一处叫 `approaching`、另一处叫 `near limit`。
+
+## 预算与压缩纪律
+
+- **角色预算必须严格低于 compaction engine 的 `thresholdRatio`**（`compaction-basic` 默认 0.8，且在**每个步骤边界**自动触发；插件拦不住）。默认 `budgetRatio: 0.5`。调高预算等于把决定权还给引擎。
+- 冷子代理**不能压缩**：`compactNow` 需要常驻 Agent。默认拒绝并给出路（先派活，或显式 `resume` 唤醒）；唤醒式压缩要计入"一次总结请求 + 一个确认回合"的成本。
+- 压缩会废掉子代理自己的 prompt 前缀缓存，且是一次真实的模型请求：只允许发生在**任务批次之间**，不允许在任务中途。
+- 父代理的需求是"每个结果之后都知道用量"：结果驱动的通知要带稳定锚点（结果序号），让快照去重能把"没变化"压掉、把"又返回了一次"留下来。
+
+## 工具面纪律
+
+- 工具少而必要；新能力优先做成**参数**，不轻易加工具名。当前只有六个：`role_create` / `role_list` / `role_dispatch` / `role_compact` / `role_delete` / `subagent_once`。
+- 每个工具都要有上限并观察 `exec.signal`。`role_compact` 的唤醒等待是唯一可能长时间阻塞的路径，必须自带超时与取消。
+- **决策在动作里执行**：超预算由 `role_dispatch` 拒绝，不要只写在提示词里。提示词是建议，工具拒绝才是约束。
+- 不接管官方 `subagent` 工具名，不做 schema 隐藏。官方工具由守卫按会话引导；`subagent_fork` 不动（它继承父上下文，角色给不了这个语义）。
+
+## 存储纪律
+
+- 角色与槽位只写进父会话的 **plugin record**（`plugin:` 前缀、`ignorable`、log-only）。不建工作区文件，不做跨进程协调。
+- plugin record 是 append-only：删除是**墓碑记录**，读取路径折叠掉；永远不要去改或删历史事件。
+- 删除角色**不删子会话**（那是 workspace/session 归档的事），默认也**不杀**在跑的子代理；`stop: true` 才是显式杀。
+- 父会话被压缩不影响名册：压缩只替换 surface 节点，plugin record 留在原始日志里。这条要在测试里钉住。
+
+## 测试纪律
+
+- `pnpm test` 就是 `node --test "test/**/*.test.ts"`：Node 24 原生剥离类型，**不要引入 tsx**；插件代码里不要用 `enum`、参数属性这类不可擦除语法。
+- 在 DSH 沙箱里 `pnpm test` 会因为测试运行器给每个文件起子进程（管道 stdio）而 EPERM；先 `node --test --test-isolation=none "test/**/*.test.ts"` 跑同一批用例，**最终仍要跑一次真正的 `pnpm test`**（隔离不同，跨文件泄漏只有它能发现）。
+- 纯决策（预算 band、墓碑折叠、角色卡拼装、路由拆分）必须能在 `node --test` 里覆盖；只有"宿主真的这样装配"（notice 真的进快照、守卫真的拒绝、压缩真的执行）才留给真机验证。
+
+## 真机验证（Web profile，隔离在 `D:\dsh-verify\`）
+
+- **为什么必须隔离**：2026-10-31 一次真机验证误删过 `~/.dsh` 的 sessions/storages。此后每次真机验证都用独立 `DSH_HOME`，物理上碰不到 `~/.dsh`。
+- **不要用 desktop profile 验证**：它由 Electron 独占，命令行起不了，给不了可控重启与日志。另起一个 Web profile，在内置浏览器里调。
+- 服务是常驻进程：`run_in_background` 启动 + 把 stdout 重定向到文件再读；不要对启动它的 job 用 `wait: true`。
+- token 只在父进程 stdout 里（内存值，不落盘）：**自己启动、自己读日志**，不要让用户转述。同一浏览器上下文里刷新不需要 token。
+- 验证清单至少包含：角色在会话 A 建好后 `role_list` 可见、父代理收到结果后通知里的数字与 `role_list` 一致、越线后 `role_dispatch` 被拒、`role_compact` 在冷子代理上给出明确指引、`role_delete` 后 `role_list` 不再列出、父会话压缩后名册仍在。
+
+## 搜索
+
+- 搜索一律用 `rg -n`，从**尽可能窄**的路径起步（先包、再子目录、再具体文件），不要从仓库根开始扫，也不要用 `find | xargs grep`。
+- 不要为宽泛搜索委派子代理：一条窄 `rg` 比一整个 Explore 子代理便宜且更准。
+
+## 决策记录
+
+- 写之前先读 [`.agents/notes/README.md`](.agents/notes/README.md)；每篇新笔记都要做一次取代检查。
+- 纯机械改动、局部文案调整不必开笔记；**决定仓库形状的取舍**必须留一篇。

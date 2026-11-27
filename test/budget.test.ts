@@ -11,10 +11,10 @@ import {
 } from '../src/budget.ts'
 import type { NoticeRole } from '../src/budget.ts'
 import { DEFAULT_CONFIG } from '../src/config.ts'
-import type { Config } from '../src/config.ts'
+import type { ResolvedConfig } from '../src/config.ts'
 import type { RoleRecordData } from '../src/records.ts'
 
-const config: Config = { ...DEFAULT_CONFIG }
+const config: ResolvedConfig = { ...DEFAULT_CONFIG }
 
 function role(overrides: Partial<RoleRecordData> = {}): RoleRecordData {
   return { roleId: 'reviewer', description: 'reviews code', createdAt: 1, updatedAt: 1, ...overrides }

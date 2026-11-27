@@ -18,9 +18,9 @@
 ## 目标版本与依赖纪律
 
 - 按 harness checkout **0.2.2** 线开发与实测；`package.json` 的 peer 只写地板（`>=0.2.2-rc.1`），不封顶；dev 依赖精确钉版本。
-- **运行时只允许 import 一个 `@deepseek-ai/*` 包：`@deepseek-ai/dsh-session`**（为了 `appendPluginRecord` / `pluginRecordOf`）。其余能力（tools、agents、subagents、systemPrompt、tokenMeter、sessionQuery、compaction）一律通过 `ctx` 上的服务拿。原因：同一进程里出现第二份 `dsh-session` 会带走模块级的 plugin-record committer，第二份 `dsh-tools` 会带走调度 Symbol——两者都是**首次调用才炸**的静默故障。
-- 除那一个包以外，`@deepseek-ai/*` 只做 **type-only import**（`import type`），构建产物里不留任何宿主模块引用。
-- **不导出 `Config` schema**。配置在 `apply()` 里手工校验、缺键/越界一律 fail loud。理由：schemastery 会成为第二份副本，而且设置外壳会用 `new Schema(JSON.parse(JSON.stringify(Config)))` 重建 schema，重建时 `transform` 之类可执行校验里的模块级名字不存在。
+- **运行时只允许 import 两个 `@deepseek-ai/*` 包：`@deepseek-ai/dsh-session` 与 `@deepseek-ai/schemastery`**（前者为 `appendPluginRecord` / `pluginRecordOf`，后者为 `Config` schema）。要避免的是**带进程级模块状态**的第二份副本：`dsh-session` 的 plugin-record committer、`dsh-tools` 的调度 Symbol 都是首次调用才炸的静默故障。schemastery 没有这类状态——schema 是自包含的调用对象，跨副本靠 `Symbol.for('schemastery')` 与 `Symbol.for('cosmokit.volatile.write')` 互通，loader 只读它的 `dict`/`meta`/`~standard`。其余 `@deepseek-ai/*` 仍只做 **type-only import**，构建产物里不留宿主模块引用。
+- **`Config` schema 只承担表单与逐字段范围**。设置外壳会用 `new Schema(JSON.parse(JSON.stringify(Config)))` 重建 schema，所以 schema 里**不放 `transform`、`.check()` 或任何引用模块级名字的可执行校验**——重建时它们只剩源码字符串。未知键、跨字段约束（`approachRatio > watchRatio`、`budgetRatio` 低于引擎阈值）仍在 `resolveConfig` 里 fail loud。
+- **配置字段每次访问都读 loader 的 volatile 引用**：`resolveConfig` 返回 getter 包装而不是快照，所以设置页改一个值，下一次 `role_dispatch` 就用新值，调用点照旧写 `config.budgetRatio`。包装的每次读取都走同一份校验，让 `approachRatio <= watchRatio` 的实时编辑在下一次读取时 fail loud，而不是悄悄把档位顺序反过来。
 - 插件加载时先确认 `appendPluginRecord` 可用；宿主版本不支持就带着版本号报错退出，**不静默降级**到"看起来能用但角色记不住"的状态。
 
 ## 生命周期纪律

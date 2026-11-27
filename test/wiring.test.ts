@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
-import { apply, inject, name } from '../src/index.ts'
+import { Config, apply, inject, name } from '../src/index.ts'
 import { resolveConfig } from '../src/config.ts'
 
 interface RegisteredTool {
@@ -56,6 +56,10 @@ function stubContext() {
       listeners.push(event)
       return () => {}
     },
+    // The role route waits for `webServer` and `connection`; this stub has neither,
+    // so the inject callback never runs and the route registration stays out of the
+    // disposer count below.
+    inject: () => {},
     get: () => undefined,
   }
   return { ctx, tools, guards, sections, contexts, listeners, disposers }
@@ -69,6 +73,12 @@ describe('plugin wiring', () => {
   it('announces one injectable plugin name', () => {
     assert.equal(name, 'enhanced-subagent')
     assert.deepEqual([...inject].sort(), ['agents', 'subagents', 'systemPrompt', 'tools'])
+  })
+
+  it('exports the settings schema the loader validates with', () => {
+    // The loader reads the `Config` export; without it the settings page has no form.
+    assert.equal(typeof Config, 'function')
+    assert.equal(Config.dict?.provider?.meta.volatile, true)
   })
 
   it('registers exactly the six tools', () => {

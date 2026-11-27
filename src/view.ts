@@ -15,7 +15,7 @@ import type { SessionId } from '@deepseek-ai/dsh-session'
 import { SessionId as brandSessionId } from './session-api.ts'
 import type { Measurement, RoleUsage } from './budget.ts'
 import { resolveUsage } from './budget.ts'
-import type { Config } from './config.ts'
+import type { ResolvedConfig } from './config.ts'
 import { measureChild } from './measure.ts'
 import type { RoleRecordData, SlotRecordData } from './records.ts'
 import type { SessionRoster } from './roster.ts'
@@ -55,7 +55,7 @@ export interface RoleView {
  * @param roster - refreshed roster of the calling session.
  * @returns one view per defined role, in definition order.
  */
-export function describeRoles(ctx: Context, config: Config, roster: SessionRoster): RoleView[] {
+export function describeRoles(ctx: Context, config: ResolvedConfig, roster: SessionRoster): RoleView[] {
   const agents = ctx.get('agents')
   return roster.roles().map((role) => {
     const slot = roster.slot(role.roleId)
@@ -81,9 +81,9 @@ export function describeRoles(ctx: Context, config: Config, roster: SessionRoste
 /**
  * Read one role's measurement from the shared source and cache it.
  *
- * This is the only place a tool refreshes a measurement, so `role_list`,
- * `role_dispatch`'s gate, and `role_compact`'s report all publish the number the
- * next reader sees.
+ * This is the only place a reader refreshes a measurement, so `role_list`, the
+ * role panel, `role_dispatch`'s gate, and `role_compact`'s report all publish
+ * the number the next reader sees.
  *
  * @param ctx - plugin context.
  * @param roster - roster of the calling session.
@@ -104,4 +104,79 @@ export async function refreshMeasurement(
   const measurement = await measureChild(ctx, childId, resident, signal)
   if (measurement !== undefined) roster.setMeasurement(roleId, measurement)
   return measurement
+}
+
+/**
+ * Measure the selected roles and describe the result.
+ *
+ * The tool and the HTTP route both go through this one function, so the panel
+ * and the model cannot see two different numbers for the same state.
+ *
+ * @param ctx - plugin context.
+ * @param config - validated configuration, for budget resolution.
+ * @param roster - refreshed roster of the calling session.
+ * @param roleIds - roles to measure; every slotted role when absent.
+ * @param signal - cancellation for the projection reads.
+ * @returns one view per defined role, in definition order, filtered to `roleIds` when given.
+ */
+export async function describeRolesMeasured(
+  ctx: Context,
+  config: ResolvedConfig,
+  roster: SessionRoster,
+  roleIds?: readonly string[],
+  signal?: AbortSignal,
+): Promise<RoleView[]> {
+  for (const view of describeRoles(ctx, config, roster)) {
+    if (roleIds !== undefined && !roleIds.includes(view.roleId)) continue
+    const slot = view.slot
+    if (slot === undefined) continue
+    await refreshMeasurement(ctx, roster, view.roleId, brandSessionId(slot.childId), view.resident, signal)
+  }
+  const views = describeRoles(ctx, config, roster)
+  return roleIds === undefined ? views : views.filter(view => roleIds.includes(view.roleId))
+}
+
+/**
+ * Render one role's structured entry, as the model and the panel both read it.
+ * @param view - described role.
+ * @returns a JSON-safe entry.
+ */
+export function roleEntry(view: RoleView): Record<string, unknown> {
+  const { role, slot, usage } = view
+  return {
+    roleId: role.roleId,
+    description: role.description,
+    ...role.persona === undefined ? {} : { persona: role.persona },
+    ...role.model === undefined ? {} : { model: role.model },
+    ...role.preset === undefined ? {} : { preset: role.preset },
+    ...role.budgetTokens === undefined ? {} : { budgetLimitTokens: role.budgetTokens },
+    ...role.budgetRatio === undefined ? {} : { budgetRatio: role.budgetRatio },
+    ...role.maxDepth === undefined ? {} : { maxDepth: role.maxDepth },
+    slot: slot === undefined
+      ? null
+      : {
+          childId: slot.childId,
+          assigned: slot.assigned,
+          resident: view.resident !== undefined,
+          running: view.running,
+          results: view.results,
+          returned: view.returned,
+        },
+    usage: {
+      band: usage.band,
+      ...usage.estimatedTokens === undefined ? {} : { estimatedTokens: usage.estimatedTokens },
+      ...usage.contextWindow === undefined ? {} : { contextWindow: usage.contextWindow },
+      ...usage.budgetTokens === undefined ? {} : { budgetTokens: usage.budgetTokens },
+      ...usage.ratio === undefined ? {} : { ratio: usage.ratio },
+    },
+  }
+}
+
+/**
+ * Describe the known roles for an unknown-role error.
+ * @param views - described roles.
+ * @returns the role ids, or a phrase when there are none.
+ */
+export function knownRoles(views: readonly RoleView[]): string {
+  return views.length === 0 ? 'no roles defined' : `known roles: ${views.map(view => view.roleId).join(', ')}`
 }

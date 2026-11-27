@@ -3,36 +3,33 @@
  *
  * Dispatch is where the budget decision is executed: an over-budget role is
  * refused unless the caller forces it, so the budget is a constraint rather
- * than advice. Compaction is where the decision is executed for real: a
- * resident child is compacted through `ctx.compaction`, and a cold child is
- * refused unless the caller explicitly pays for waking it.
+ * than advice. Compaction delegates to the shared action in `../actions.ts`,
+ * which the role panel calls through the host routes as well.
  *
  * @module dsh-enhanced-subagent/tools/dispatch
  */
 
 import type { Context } from '@deepseek-ai/cordis'
-import type { Agent } from '@deepseek-ai/dsh-agent'
-import type { CompactionResult } from '@deepseek-ai/dsh-compaction'
 import type { SessionId as SessionIdType } from '@deepseek-ai/dsh-session'
 import { SessionId, appendPluginRecord } from '../session-api.ts'
+import { compactRole } from '../actions.ts'
 import { formatOccupancy, resolveUsage } from '../budget.ts'
 import { renderRoleCard, splitRoute } from '../card.ts'
 import type { ToolDeps } from './definition.ts'
 import { toolDefinition } from './definition.ts'
-import { IdleEdgeCompactionError, compactOnIdleEdge, idleEdgeLostError, isIdleClaimFailure } from '../idle-compact.ts'
 import { refreshMeasurement } from '../view.ts'
 import { SLOT_RECORD } from '../records.ts'
 import type { SlotRecordData } from '../records.ts'
 import { describeRoles } from '../view.ts'
 import { startChild } from '../activation.ts'
-import { compactionFor, noCompactionBackendMessage, textContent } from '../host.ts'
+import { textContent } from '../host.ts'
 import {
   ToolInputError,
   optionalBoolean,
   readObject,
   rejectUnknownKeys,
   requireString,
-} from './args.ts'
+} from '../args.ts'
 
 /** Parameter names of `role_dispatch`. */
 const DISPATCH_PARAMS = ['role', 'task', 'force', 'restart']
@@ -55,16 +52,6 @@ function routeOptions(model: string | undefined): { agentOptions?: { provider?: 
       model: route.model,
     },
   }
-}
-
-/**
- * Maintenance message sent to wake a cold child for compaction.
- * @param roleId - role being compacted.
- * @returns the prompt text.
- */
-function maintenancePrompt(roleId: string): string {
-  return `Maintenance for role ${roleId}: do not start or continue any work.`
-    + ' Reply with one short acknowledgement and stop; the parent compacts this conversation as soon as it is idle.'
 }
 
 /**
@@ -208,114 +195,7 @@ export function registerDispatchTools(ctx: Context, deps: ToolDeps): (() => void
       rejectUnknownKeys('role_compact', input, COMPACT_PARAMS)
       const roleId = requireString('role_compact', input, 'role')
       const resume = optionalBoolean('role_compact', input, 'resume') === true
-
-      const roster = deps.roster.stateOf(agent.session)
-      const views = describeRoles(ctx, deps.config, roster)
-      const view = views.find(candidate => candidate.roleId === roleId)
-      if (view === undefined) {
-        throw new ToolInputError(
-          'role_compact',
-          `unknown role "${roleId}"; ${views.length === 0 ? 'no roles are defined in this session' : `known roles: ${views.map(candidate => candidate.roleId).join(', ')}`}`,
-        )
-      }
-      if (view.slot === undefined) {
-        throw new ToolInputError(
-          'role_compact',
-          `role "${roleId}" has no child yet; call role_dispatch first, then compact between its assignments`,
-        )
-      }
-      const childId = SessionId(view.slot.childId)
-      const childKey = String(childId)
-      if (view.resident !== undefined && view.running) {
-        throw new Error(`role_compact: role "${roleId}" is still running; compact it after its current assignment,`
-          + ' not in the middle of one')
-      }
-
-      let wokeChild = false
-      let result: CompactionResult | null
-      let compactedAgent: Agent
-      if (view.resident !== undefined) {
-        // Resident and idle: claim its idle phase and compact directly.
-        const engine = compactionFor(ctx, view.resident)
-        if (engine === undefined) throw new Error(noCompactionBackendMessage(roleId))
-        try {
-          result = await engine.compactNow(view.resident, exec.signal)
-        } catch (error) {
-          throw isIdleClaimFailure(error)
-            ? idleEdgeLostError(roleId, childKey, error)
-            : new IdleEdgeCompactionError(roleId, childKey, error)
-        }
-        compactedAgent = view.resident
-      } else {
-        if (!resume) {
-          throw new ToolInputError(
-            'role_compact',
-            `role "${roleId}" is cold: child ${childId} has no live agent, and compaction needs one.`
-            + ' Either call role_dispatch to start its next assignment, or pass resume: true to wake it just for'
-            + ' compaction (that costs one summary request plus one acknowledgement turn)',
-          )
-        }
-        wokeChild = true
-        // The acknowledgement this wake produces is maintenance, not a result: mark it before the
-        // session can go idle so the settlement listener does not report work that never ran.
-        roster.beginMaintenance(roleId)
-        try {
-          // Subscribe first: the idle edge can arrive while the wake message is still in flight, and the
-          // compaction must be started inside that event handler to win the child's idle phase.
-          const cancelled = new AbortController()
-          const edge = compactOnIdleEdge<Agent>({
-            roleId,
-            childId: childKey,
-            timeoutMs: deps.config.wakeTimeoutMs,
-            signal: AbortSignal.any([exec.signal, cancelled.signal]),
-            watch: handler => ctx.on('agent/status', (payload) => {
-              handler({ agent: payload.agent, agentId: String(payload.agent.id), status: payload.status })
-            }),
-            // Resolve from the Agent that just went idle: a web or desktop composition mounts
-            // compaction inside the agent preset, so the host context has no backend to offer.
-            compact: (idleAgent) => {
-              const engine = compactionFor(ctx, idleAgent)
-              if (engine === undefined) throw new Error(noCompactionBackendMessage(roleId))
-              return engine.compactNow(idleAgent, exec.signal)
-            },
-          })
-          try {
-            await ctx.subagents.sendMessage(agent, childId, textContent(maintenancePrompt(roleId)), { signal: exec.signal })
-          } catch (error) {
-            const reason = error instanceof Error ? error.message : String(error)
-            cancelled.abort(new Error(reason))
-            // The wake failed, so the pending edge promise is superseded; keep it from surfacing as unhandled.
-            void edge.catch(() => {})
-            throw new Error(`role_compact: could not wake child ${childId} of role "${roleId}" for compaction: ${reason}`)
-          }
-          const outcome = await edge
-          result = outcome.result
-          compactedAgent = outcome.agent
-        } finally {
-          roster.endMaintenance(roleId)
-        }
-      }
-
-      // Read the shrunken surface through the shared source, so the number this call reports is
-      // exactly what the next `role_list` (and the gate) will read. The Agent still holds the
-      // session even after the maintenance slot is released.
-      const measured = await refreshMeasurement(ctx, roster, roleId, childId, compactedAgent, exec.signal)
-      const after = resolveUsage(view.role, deps.config, measured ?? roster.measurementOf(roleId))
-      const numbers = after.budgetTokens === undefined ? '' : ` Context ${formatOccupancy(after)}.`
-      const summary = result === null
-        ? `Nothing to compact for role "${roleId}" (child ${childId}).${numbers}`
-        : `${wokeChild ? `Woke child ${childId} and compacted` : 'Compacted'} role "${roleId}".${numbers}`
-      return {
-        summary,
-        roleId,
-        childId: String(childId),
-        compacted: result !== null,
-        wokeChild,
-        ...after.band === 'unknown' ? {} : { band: after.band },
-        ...after.estimatedTokens === undefined ? {} : { estimatedTokens: after.estimatedTokens },
-        ...after.contextWindow === undefined ? {} : { contextWindow: after.contextWindow },
-        ...after.budgetTokens === undefined ? {} : { budgetTokens: after.budgetTokens },
-      }
+      return compactRole(ctx, deps, agent, roleId, resume, exec.signal)
     },
   })
 

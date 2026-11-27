@@ -9,7 +9,7 @@ import {
   readObject,
   rejectUnknownKeys,
   requireString,
-} from '../src/tools/args.ts'
+} from '../src/args.ts'
 
 describe('tool argument readers', () => {
   it('requires an object root', () => {

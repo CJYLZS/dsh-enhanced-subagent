@@ -11,7 +11,7 @@
 import type { Context } from '@deepseek-ai/cordis'
 import { startChild } from '../activation.ts'
 import { textContent } from '../host.ts'
-import { optionalString, readObject, rejectUnknownKeys, requireString } from './args.ts'
+import { optionalString, readObject, rejectUnknownKeys, requireString } from '../args.ts'
 import type { ToolDeps } from './definition.ts'
 import { toolDefinition } from './definition.ts'
 

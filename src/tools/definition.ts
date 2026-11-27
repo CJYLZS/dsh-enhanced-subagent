@@ -11,16 +11,10 @@
  */
 
 import type { ToolDefinition } from '@deepseek-ai/dsh-tools'
-import type { Config } from '../config.ts'
-import type { RosterStore } from '../roster.ts'
+import type { ActionDeps } from '../actions.ts'
 
 /** What every tool registration reads from the plugin. */
-export interface ToolDeps {
-  /** Validated plugin configuration. */
-  readonly config: Config
-  /** Per-session rosters. */
-  readonly roster: RosterStore
-}
+export type ToolDeps = ActionDeps
 
 /**
  * Read the model-facing summary out of a tool's canonical value.

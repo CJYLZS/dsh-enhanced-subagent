@@ -13,7 +13,7 @@ import type { Context } from '@deepseek-ai/cordis'
 import { renderNotice } from './budget.ts'
 import type { NoticeRole } from './budget.ts'
 import { renderRoleSection } from './card.ts'
-import type { Config } from './config.ts'
+import type { ResolvedConfig } from './config.ts'
 import type { RosterStore } from './roster.ts'
 import { describeRoles } from './view.ts'
 
@@ -38,7 +38,7 @@ export const BUDGET_CONTEXT_ORDER = 121
 /** What the prompt contributions read. */
 export interface PromptDeps {
   /** Validated configuration. */
-  readonly config: Config
+  readonly config: ResolvedConfig
   /** Per-session rosters. */
   readonly roster: RosterStore
 }

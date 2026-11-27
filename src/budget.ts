@@ -14,7 +14,7 @@
  * @module dsh-enhanced-subagent/budget
  */
 
-import type { Config } from './config.ts'
+import type { ResolvedConfig } from './config.ts'
 import type { RoleRecordData } from './records.ts'
 
 /** Occupancy band of one role's context against its budget. */
@@ -60,7 +60,7 @@ export interface RoleUsage extends Measurement {
  */
 export function resolveBudgetTokens(
   role: RoleRecordData | undefined,
-  config: Config,
+  config: ResolvedConfig,
   contextWindow: number | undefined,
 ): number | undefined {
   if (role?.budgetTokens !== undefined) return role.budgetTokens
@@ -78,7 +78,7 @@ export function resolveBudgetTokens(
  * @param config - provides the two band thresholds.
  * @returns the band; bands are inclusive at their threshold.
  */
-export function bandOf(estimatedTokens: number, budgetTokens: number, config: Config): Band {
+export function bandOf(estimatedTokens: number, budgetTokens: number, config: ResolvedConfig): Band {
   const ratio = estimatedTokens / budgetTokens
   if (ratio >= 1) return 'over'
   if (ratio >= config.approachRatio) return 'approaching'
@@ -93,7 +93,7 @@ export function bandOf(estimatedTokens: number, budgetTokens: number, config: Co
  * @param measurement - latest measurement, when any.
  * @returns usage with the band filled in, or `unknown` when it cannot be classified.
  */
-export function resolveUsage(role: RoleRecordData | undefined, config: Config, measurement: Measurement): RoleUsage {
+export function resolveUsage(role: RoleRecordData | undefined, config: ResolvedConfig, measurement: Measurement): RoleUsage {
   const budgetTokens = resolveBudgetTokens(role, config, measurement.contextWindow)
   const estimatedTokens = measurement.estimatedTokens
   if (budgetTokens === undefined || estimatedTokens === undefined) {

@@ -15,7 +15,7 @@
  */
 
 import type { Context } from '@deepseek-ai/cordis'
-import type { Config, OfficialSubagentMode } from './config.ts'
+import type { ResolvedConfig, OfficialSubagentMode } from './config.ts'
 import type { RosterStore } from './roster.ts'
 
 /** Stable error code recorded beside the model-facing denial. */
@@ -104,7 +104,7 @@ export function registerGuard(ctx: Context, deps: GuardDeps): void {
 /** What the guard reads. */
 export interface GuardDeps {
   /** Validated configuration. */
-  readonly config: Config
+  readonly config: ResolvedConfig
   /** Per-session rosters. */
   readonly roster: RosterStore
 }

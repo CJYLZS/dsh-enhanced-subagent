@@ -1,6 +1,6 @@
 # 设计：dsh-enhanced-subagent
 
-> 状态：设计定稿，第一版已实现（`src/`、`test/`、`lib/`）。改动本文件时同步 `AGENTS.md` 的常驻规则与 `.agents/notes/` 的决定记录；三处不要复述同一件事。
+> 状态：设计定稿，工具面已实现（`src/`、`test/`、`lib/`）；界面只落了宿主侧基础（第 10 节），客户端半边未实现。改动本文件时同步 `AGENTS.md` 的常驻规则与 `.agents/notes/` 的决定记录；三处不要复述同一件事。
 
 ## 1. 问题
 
@@ -238,9 +238,51 @@ budget = role.budgetTokens
 | `maxRoles` | `32` | 单会话角色上限 |
 | `wakeTimeoutMs` | `120000` | `role_compact(resume)` 等空闲的上限 |
 
-配置在 `apply()` 手工校验；未知键、越界值一律 fail loud。`budgetRatio` 的上界是压缩引擎默认的 `thresholdRatio`（0.8），取到 0.8 或更高等于把决定权交还引擎，因此加载即拒绝；引擎阈值调高的部署改用绝对 `budgetTokens`。
+配置由导出的 `Config` schema 做逐字段的类型、默认值与范围校验（loader 用它校验、设置页用它渲染表单），未知键与跨字段约束在 `resolveConfig` 里 fail loud；每个字段都是 volatile 引用，`resolveConfig` 返回的包装按字段读取当前值，所以设置页的改动不需要重载插件。`budgetRatio` 的上界是压缩引擎默认的 `thresholdRatio`（0.8），取到 0.8 或更高等于把决定权交还引擎，因此加载即拒绝；引擎阈值调高的部署改用绝对 `budgetTokens`。
 
-## 10. 失败模式
+## 10. 界面与宿主 HTTP 面
+
+界面分两个面，职责不重叠：设置页（`settings.section`，root 作用域）管全局默认值；右侧栏「角色」tab（会话作用域）管当前会话的角色。**客户端半边尚未实现**；本节记录已落地的宿主侧基础。
+
+### 10.1 设置页的 schema 与实时值
+
+`Config`（schemastery）从 `src/config.ts` 导出，由 loader 校验配置、由设置外壳渲染表单。schema 只放类型、默认值与逐字段范围：设置外壳用 JSON 往返重建 schema，`transform` / `.check()` 的 callback 会以源码字符串重新求值，里头的模块级名字都不存在。
+
+| 字段 | schema 范围 | 备注 |
+|---|---|---|
+| `provider` | 非空字符串 | 部署级，设置页不显示 |
+| `budgetRatio` | 0.01–0.79，step 0.01 | `resolveConfig` 仍复查 `< 0.8` |
+| `budgetTokens` | ≥ 1 的整数，可缺省 | 缺省 = 不配置 |
+| `watchRatio` / `approachRatio` | 0–1（闭区间） | 开区间与两者顺序由 `resolveConfig` 保证 |
+| `officialSubagent` | `guide` / `allow` | |
+| `maxRoles` | ≥ 1 的整数 | |
+| `wakeTimeoutMs` | 1000–600000 的整数 | |
+
+每个字段都 `.volatile()`：loader 交给插件的是稳定引用，设置页原地改写它。`resolveConfig` 返回的是按字段读引用的包装对象，调用点不变（仍写 `config.budgetRatio`），而设置页改完下一次调用就读到新值；未知键、类型、范围与跨字段顺序仍在那里 fail loud。
+
+### 10.2 共享动作层
+
+`src/role-fields.ts` 是工具与路由共用的字段词表、范围校验与补丁合并（缺省保持、`null` / 空串清除）；`src/actions.ts` 是共用的写入路径：建/改角色、压缩、删除（墓碑 + 解绑 + 可选停止）。工具保留自己的模型可见文案与参数名；路由复用同一份校验，所以不会出现"面板能写、工具拒收"。
+
+### 10.3 宿主 HTTP 路由
+
+与 `dsh-browser` 的 `/dsh-browser/status` 同一种做法：插件自己持有路由，处理器先调 `ctx.connection.requestRejection(request)` 做 Host/Origin 与浏览器鉴权，再读请求。
+
+```
+GET  /dsh-enhanced-subagent/roles?session=<id>
+POST /dsh-enhanced-subagent/roles/update   { session, roleId, patch }
+POST /dsh-enhanced-subagent/roles/compact  { session, roleId, resume? }
+POST /dsh-enhanced-subagent/roles/delete   { session, roleId, stop? }
+```
+
+- `session` 必须是活着的 Agent（`ctx.agents.get(SessionId)`）；否则 404，不猜别的会话。
+- 请求体逐字段校验：未知字段、错误类型、未知角色、越界值都回 `{ ok: false, error }`，文案点名该字段。
+- `GET` 的 `roles` 与 `role_list` 的 `roles` 是同一份 `describeRoles` 视图（定义字段、槽位状态、band 与测量），面板与模型不会看到两个数字。
+- `patch` 的键与 `role_create` 的参数同名（`persona` / `model` / `preset` / `budget_tokens` / `budget_ratio` / `max_depth`）：字段缺省表示保持，`null` 或空串表示清除。`id` 与 `description` 不可改——前者是记录键，后者进每一张角色卡。
+- `compact` 的 `resume` 对应工具的 `resume`：冷角色必须先由面板二次确认才允许唤醒，唤醒是一次真实的模型请求。
+- 路由是**可选的**：`ctx.inject(['webServer', 'connection'])` 等到两个服务才注册，headless 组成只是没有面板，工具全在。
+
+## 11. 失败模式
 
 | 情况 | 表现与出路 |
 |---|---|
@@ -256,16 +298,17 @@ budget = role.budgetTokens
 | 同角色并发派活 | 第二次为普通 `sendMessage`，由子代理 inbox 排序；不额外加锁 |
 | 父会话删除/归档 | 角色随之消失（会话级状态的预期行为） |
 
-## 11. 已知限制与延后
+## 12. 已知限制与延后
 
 - **会话级隔离**：新会话要重建角色。`role_export` / `role_import` 延后。
 - **不自动唤醒压缩**：v1 只在常驻空闲或显式 `resume` 的 idle 边缘压缩；不会因为到点而自己压。
 - **不绑定工具集/skill**：v1 只有 persona；精确的工具集需要角色绑定 agent preset，延后。
 - **不接管官方工具名**：`allow` 档下无法保证模型使用角色工具。
 - **不跨进程**：同一 profile 单进程假设，与 DSH 现状一致。
+- **客户端半边未实现**：设置页与右侧栏「角色」tab 还没有客户端代码；本版只提供它们要读写的宿主面（第 10 节）。派活仍只由模型发起，面板不提供派活入口。
 
-## 12. 验证计划
+## 13. 验证计划
 
-**单元（`node --test`，不需要宿主）**：record 折叠与墓碑、band 判定、角色卡拼装、路由拆分（`provider/model`）、守卫判定（有无角色 / 工具名 / 子代理调用者）、五版通知文案的纯函数渲染。
+**单元（`node --test`，不需要宿主）**：record 折叠与墓碑、band 判定、角色卡拼装、路由拆分（`provider/model`）、守卫判定（有无角色 / 工具名 / 子代理调用者）、五版通知文案的纯函数渲染、配置实时读取与 schema 的 JSON 往返、HTTP 路由的参数校验与补丁合并（含与 `role_list` 的同源对账）。
 
 **真机（Web profile，独立 `DSH_HOME`）**：角色建好后跨轮次复用同一 child、结果后通知数字与 `role_list` 一致、越线后 `role_dispatch` 被拒、`role_compact` 冷/热两条路径、`role_delete` 后不再列出、父会话压缩后名册仍在、`officialSubagent: guide` 下官方工具被拒且 `subagent_once` 可用。

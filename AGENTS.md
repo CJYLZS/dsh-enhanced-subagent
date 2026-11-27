@@ -4,7 +4,9 @@
 
 ## 用户数据边界（硬约束）
 
-- **没有用户的直接授权，任何 agent 都不得删除、移动或修改用户级 `.dsh`**（`%USERPROFILE%\.dsh`，即 `DSH_HOME` 未设置时宿主解析到的 home）：sessions、storages、profiles、设置文件全在范围内，`Remove-Item` / `rm -rf` / `Move-Item` / 改名成"备份"这类**间接**清空同样禁止。只读诊断不用授权，删除、移动、覆盖必须由用户在本轮明确说同意。
+- **默认禁写**：没有用户的直接授权，任何 agent 都不得删除、移动或修改用户级 `.dsh`（`%USERPROFILE%\.dsh`，即 `DSH_HOME` 未设置时宿主解析到的 home）。sessions、storages、设置文件、以及 desktop profile 全在禁区内，`Remove-Item` / `rm -rf` / `Move-Item` / 改名成"备份"这类**间接**清空同样禁止。只读诊断不用授权，删除、移动、覆盖必须由用户在本轮明确说同意。
+- **唯一的读写例外是 `profiles/web`**：验证、临时配置、模板刷新都算它的正常用途。`profiles/desktop` 相反，**只读**——只有用户明确要求安装、更新或卸载插件时才可写，其余一律不碰（它由 Electron 独占，误写会直接影响用户正在用的应用）。
+- **`--help` / `--version` 也会解析 home**：2026-11-27 一次验证就是漏设 `DSH_HOME` 跑了 `dsh --version`，宿主解析到真实 home 并重写了 `profiles/web` 的四个模板文件——没有删除，但确实是未授权的修改。所以任何 `dsh` 调用，包括只看帮助，都必须先确认 `DSH_HOME`。
 - **授权不外溢**：用户要的是装插件、改设置、读会话这类具体动作，做完就停。不要顺手"清理残留""重建 home""修复配置"——宿主自己写 `~/.dsh` 是它的正常工作，agent 主动写不是。
 - **这条是两次真实损失换来的**：2026-10-31 误删过 `~/.dsh` 的 sessions/storages；2026-11-27 整个 `~/.dsh` 被清空，对话历史全部不可恢复（回收站、卷影副本都没有，残骸只剩 `storages/session_projcache` 里的标题与截断提问）。凡会写文件的验证脚本，第一步先断言 `DSH_HOME` 落在 `D:\dsh-verify\` 之下，断言不过立即退出。
 

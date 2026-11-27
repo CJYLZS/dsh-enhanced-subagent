@@ -2,6 +2,12 @@
 
 本目录是 harness 仓库之外的外部 dsh 插件：harness 的 `.gitignore` 忽略 `lib/`，所以本目录**自己是一个 git 仓库**，构建产物 `lib/` 随仓库提交（安装时无需构建）。本文件只约束在 `lib/dsh-enhanced-subagent/` 里的工作；harness 仓库自身的规则不在此生效。
 
+## 用户数据边界（硬约束）
+
+- **没有用户的直接授权，任何 agent 都不得删除、移动或修改用户级 `.dsh`**（`%USERPROFILE%\.dsh`，即 `DSH_HOME` 未设置时宿主解析到的 home）：sessions、storages、profiles、设置文件全在范围内，`Remove-Item` / `rm -rf` / `Move-Item` / 改名成"备份"这类**间接**清空同样禁止。只读诊断不用授权，删除、移动、覆盖必须由用户在本轮明确说同意。
+- **授权不外溢**：用户要的是装插件、改设置、读会话这类具体动作，做完就停。不要顺手"清理残留""重建 home""修复配置"——宿主自己写 `~/.dsh` 是它的正常工作，agent 主动写不是。
+- **这条是两次真实损失换来的**：2026-10-31 误删过 `~/.dsh` 的 sessions/storages；2026-11-27 整个 `~/.dsh` 被清空，对话历史全部不可恢复（回收站、卷影副本都没有，残骸只剩 `storages/session_projcache` 里的标题与截断提问）。凡会写文件的验证脚本，第一步先断言 `DSH_HOME` 落在 `D:\dsh-verify\` 之下，断言不过立即退出。
+
 ## 改动之后的最小集合
 
 `pnpm run typecheck && pnpm test && pnpm run build`。最后一步在 `src/` 落地之后不能省：`lib/` 是提交进仓库的产物，不重新构建就会让仓库里的产物与源码不一致。
@@ -76,7 +82,7 @@
 
 ## 真机验证（Web profile，隔离在 `D:\dsh-verify\`）
 
-- **为什么必须隔离**：2026-10-31 一次真机验证误删过 `~/.dsh` 的 sessions/storages。此后每次真机验证都用独立 `DSH_HOME`，物理上碰不到 `~/.dsh`。
+- **为什么必须隔离**：两次真实损失都出在这儿（见「用户数据边界」）。每次真机验证都用独立 `DSH_HOME`，物理上碰不到 `~/.dsh`；起服务前先断言 `$env:DSH_HOME` 落在 `D:\dsh-verify\` 之下。
 - **desktop profile 只在交付前冒烟**：它由 Electron 独占，`dsh --profile desktop` 命令行起不了；装进去之后可以在应用内的会话里用插件管理器 `set_bundle(enabled: false → true)` 触发**在线重载**，改 `lib/` 不必重启应用（2026-11-27 实测）。功能验证仍优先隔离 Web profile。
 - 服务是常驻进程：`run_in_background` 启动 + 把 stdout 重定向到文件再读；不要对启动它的 job 用 `wait: true`。
 - token 只在父进程 stdout 里（内存值，不落盘）：**自己启动、自己读日志**，不要让用户转述。同一浏览器上下文里刷新不需要 token。

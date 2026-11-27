@@ -25,6 +25,8 @@ export interface SlotRuntime {
   results: number
   /** Latest measured next-request estimate of the child's context. */
   measurement: Measurement | undefined
+  /** Maintenance wakes in flight for this binding; their idle edge is not a result. */
+  maintenance: number
 }
 
 /** How many parent sessions keep folded state in memory at once. */
@@ -134,9 +136,39 @@ export class SessionRoster {
   runtimeOf(roleId: string): SlotRuntime {
     const existing = this.runtime.get(roleId)
     if (existing !== undefined) return existing
-    const created: SlotRuntime = { pending: 0, results: 0, measurement: undefined }
+    const created: SlotRuntime = { pending: 0, results: 0, measurement: undefined, maintenance: 0 }
     this.runtime.set(roleId, created)
     return created
+  }
+
+  /**
+   * Mark a maintenance wake in flight.
+   *
+   * The wake exists only so compaction gets an idle Agent; the acknowledgement
+   * it produces is not a result of any assignment, and counting it would tell
+   * the parent that work returned when none was dispatched.
+   * @param roleId - role being compacted.
+   */
+  beginMaintenance(roleId: string): void {
+    this.runtimeOf(roleId).maintenance += 1
+  }
+
+  /**
+   * Clear one maintenance mark.
+   * @param roleId - role whose compaction finished.
+   */
+  endMaintenance(roleId: string): void {
+    const runtime = this.runtimeOf(roleId)
+    runtime.maintenance = Math.max(0, runtime.maintenance - 1)
+  }
+
+  /**
+   * Whether a maintenance wake is in flight for one binding.
+   * @param roleId - role id.
+   * @returns true while the child's idle edge belongs to maintenance.
+   */
+  isUnderMaintenance(roleId: string): boolean {
+    return (this.runtime.get(roleId)?.maintenance ?? 0) > 0
   }
 
   /**

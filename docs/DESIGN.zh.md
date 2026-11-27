@@ -118,9 +118,11 @@ Task:
 
 1. 取槽位；无槽位 → 报错（先派活）；
 2. 子代理**在跑** → 拒绝（不允许任务中途压缩）；
-3. 常驻且空闲 → `ctx.compaction.compactNow(agent, signal)`；
+3. 常驻且空闲 → 从该 Agent 的 preset mount 取压缩后端，调 `compactNow(agent, signal)`；
 4. 冷且无 `resume` → 报错并给两条出路（先派活 / 传 `resume`）；
-5. 冷且 `resume: true` → 先订阅 `agent/status`，再发一条维护消息唤醒；收到该 child 的 `idle` 事件时，**在事件处理器里同步**调用 `compactNow`，然后把它的 promise 交出去等结果。成本是**一次总结请求 + 一个确认回合**，返回值里标明 `wokeChild`。
+5. 冷且 `resume: true` → 先订阅 `agent/status`，再发一条维护消息唤醒；收到该 child 的 `idle` 事件时，**在事件处理器里同步**调用 `compactNow`，然后把它的 promise 交出去等结果。成本是**一次总结请求 + 一个确认回合**，返回值里标明 `wokeChild`。确认回合是插件自己造的，不算结果：唤醒期间给角色打维护标记，settlement 只更新测量、不递增结果序号。
+
+**后端在哪里**：web、desktop 的 bundle 关掉了宿主平面的 `compaction-basic` 行，改成每个 agent preset 在 `cordis:group` + `isolate: { compaction: true }` 里各挂一份。服务因此不在宿主 ctx 上——`ctx.get('compaction')` 在 web/desktop 组成里恒为 `undefined`，只在 headless 组成里成立（那里没有 preset，后端留在宿主平面）。preset 注册表的 `serviceFor(agent, name)` 按 mount 读隔离区里的服务，是唯一可达路径；冷子代理必须先唤醒、拿到 Agent 才读得到。读到 `undefined` 时错误文案直接写明这一组成事实与修法（在启动该角色的 preset 里挂 `@deepseek-ai/dsh-compaction-basic`）。
 
 **为什么必须同步占槽**：宿主自己在同一个 idle 边缘结算——`subagent` manager 的 `watchLocalSettlement` 在 `await whenIdle()` 之后还有若干 `await` 才调用 `agent.runMaintenance` 关闭 activation。`runMaintenance` 是**同步占槽**的，先占者拥有该 idle 阶段：抢到 → 压缩期间 Agent 不会被释放，压缩能跑完；抢输 → `compactNow` 抛 `busy`，宿主的重试只是它自己的重试，插件立即返回明确的 `not-resident` 失败并给出重试路径，**绝不**退化成等到 `wakeTimeoutMs`。
 

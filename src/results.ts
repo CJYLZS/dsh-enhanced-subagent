@@ -32,7 +32,9 @@ export function trackResults(ctx: Context, roster: RosterStore): void {
       for (const role of state.roles()) {
         if (state.slot(role.roleId)?.childId !== childKey) continue
         const agent = payload.agent
-        state.noteResult(role.roleId, undefined)
+        // A maintenance wake ends on the same idle edge, but it answered the plugin's
+        // own prompt: the measurement is useful, a "result returned" is not.
+        if (!state.isUnderMaintenance(role.roleId)) state.noteResult(role.roleId, undefined)
         // The projection read is asynchronous; cache it when it lands so the next assembly
         // and `role_list` report the same source. A rejection is a missing number, not a failure.
         void measureChild(ctx, agent.id, agent)

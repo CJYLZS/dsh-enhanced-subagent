@@ -42,6 +42,8 @@
 
 - **角色预算必须严格低于 compaction engine 的 `thresholdRatio`**（`compaction-basic` 默认 0.8，且在**每个步骤边界**自动触发；插件拦不住）。默认 `budgetRatio: 0.5`。调高预算等于把决定权还给引擎。
 - 冷子代理没有常驻 Agent：默认拒绝并给出路（先派活，或显式 `resume` 唤醒）。唤醒式压缩只在 child 的 `agent/status` **idle 事件处理器里同步**占住维护槽（宿主在同一边缘结算，抢输就立刻报 `not-resident`，不许退化成长等）；成本是"一次总结请求 + 一个确认回合"。
+- **压缩后端按组成分层**：web/desktop 把 `compaction-basic` 关在宿主平面之外，每个 agent preset 用 `isolate: { compaction: true }` 各挂一份，所以 `ctx.get('compaction')` 在这两种组成里恒为 `undefined`（只有 headless 把后端留在宿主平面）。唯一通用入口是 preset 注册表的 `agentPresets.serviceFor(agent, 'compaction')`（按 mount 读隔离区服务），冷子代理必须先唤醒拿到 Agent 才读得到。
+- 维护唤醒的确认回合**不算结果**：压缩期间给角色打维护标记，settlement 只更新测量，不要递增结果序号，否则父代理会以为有新任务返回。
 - 压缩会废掉子代理自己的 prompt 前缀缓存，且是一次真实的模型请求：只允许发生在**任务批次之间**，不允许在任务中途。
 - 父代理的需求是"每个结果之后都知道用量"：结果驱动的通知要带稳定锚点（结果序号），让快照去重能把"没变化"压掉、把"又返回了一次"留下来。
 
@@ -68,7 +70,7 @@
 ## 真机验证（Web profile，隔离在 `D:\dsh-verify\`）
 
 - **为什么必须隔离**：2026-10-31 一次真机验证误删过 `~/.dsh` 的 sessions/storages。此后每次真机验证都用独立 `DSH_HOME`，物理上碰不到 `~/.dsh`。
-- **不要用 desktop profile 验证**：它由 Electron 独占，命令行起不了，给不了可控重启与日志。另起一个 Web profile，在内置浏览器里调。
+- **desktop profile 只在交付前冒烟**：它由 Electron 独占，`dsh --profile desktop` 命令行起不了；装进去之后可以在应用内的会话里用插件管理器 `set_bundle(enabled: false → true)` 触发**在线重载**，改 `lib/` 不必重启应用（2026-11-27 实测）。功能验证仍优先隔离 Web profile。
 - 服务是常驻进程：`run_in_background` 启动 + 把 stdout 重定向到文件再读；不要对启动它的 job 用 `wait: true`。
 - token 只在父进程 stdout 里（内存值，不落盘）：**自己启动、自己读日志**，不要让用户转述。同一浏览器上下文里刷新不需要 token。
 - 验证清单至少包含：角色在会话 A 建好后 `role_list` 可见、父代理收到结果后通知里的数字与 `role_list` 一致、越线后 `role_dispatch` 被拒、`role_compact` 在冷子代理上给出明确指引、`role_delete` 后 `role_list` 不再列出、父会话压缩后名册仍在。

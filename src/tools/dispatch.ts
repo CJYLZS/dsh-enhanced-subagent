@@ -25,7 +25,7 @@ import { SLOT_RECORD } from '../records.ts'
 import type { SlotRecordData } from '../records.ts'
 import { describeRoles } from '../view.ts'
 import { startChild } from '../activation.ts'
-import { textContent } from '../host.ts'
+import { compactionFor, noCompactionBackendMessage, textContent } from '../host.ts'
 import {
   ToolInputError,
   optionalBoolean,
@@ -209,11 +209,6 @@ export function registerDispatchTools(ctx: Context, deps: ToolDeps): (() => void
       const roleId = requireString('role_compact', input, 'role')
       const resume = optionalBoolean('role_compact', input, 'resume') === true
 
-      const compaction = ctx.get('compaction')
-      if (compaction === undefined) {
-        throw new Error('role_compact: no compaction backend is mounted (ctx.compaction);'
-          + ' install a compaction plugin for this profile before compacting a role')
-      }
       const roster = deps.roster.stateOf(agent.session)
       const views = describeRoles(ctx, deps.config, roster)
       const view = views.find(candidate => candidate.roleId === roleId)
@@ -241,8 +236,10 @@ export function registerDispatchTools(ctx: Context, deps: ToolDeps): (() => void
       let compactedAgent: Agent
       if (view.resident !== undefined) {
         // Resident and idle: claim its idle phase and compact directly.
+        const engine = compactionFor(ctx, view.resident)
+        if (engine === undefined) throw new Error(noCompactionBackendMessage(roleId))
         try {
-          result = await compaction.compactNow(view.resident, exec.signal)
+          result = await engine.compactNow(view.resident, exec.signal)
         } catch (error) {
           throw isIdleClaimFailure(error)
             ? idleEdgeLostError(roleId, childKey, error)
@@ -259,31 +256,44 @@ export function registerDispatchTools(ctx: Context, deps: ToolDeps): (() => void
           )
         }
         wokeChild = true
-        // Subscribe first: the idle edge can arrive while the wake message is still in flight, and the
-        // compaction must be started inside that event handler to win the child's idle phase.
-        const cancelled = new AbortController()
-        const edge = compactOnIdleEdge<Agent>({
-          roleId,
-          childId: childKey,
-          timeoutMs: deps.config.wakeTimeoutMs,
-          signal: AbortSignal.any([exec.signal, cancelled.signal]),
-          watch: handler => ctx.on('agent/status', (payload) => {
-            handler({ agent: payload.agent, agentId: String(payload.agent.id), status: payload.status })
-          }),
-          compact: idleAgent => compaction.compactNow(idleAgent, exec.signal),
-        })
+        // The acknowledgement this wake produces is maintenance, not a result: mark it before the
+        // session can go idle so the settlement listener does not report work that never ran.
+        roster.beginMaintenance(roleId)
         try {
-          await ctx.subagents.sendMessage(agent, childId, textContent(maintenancePrompt(roleId)), { signal: exec.signal })
-        } catch (error) {
-          const reason = error instanceof Error ? error.message : String(error)
-          cancelled.abort(new Error(reason))
-          // The wake failed, so the pending edge promise is superseded; keep it from surfacing as unhandled.
-          void edge.catch(() => {})
-          throw new Error(`role_compact: could not wake child ${childId} of role "${roleId}" for compaction: ${reason}`)
+          // Subscribe first: the idle edge can arrive while the wake message is still in flight, and the
+          // compaction must be started inside that event handler to win the child's idle phase.
+          const cancelled = new AbortController()
+          const edge = compactOnIdleEdge<Agent>({
+            roleId,
+            childId: childKey,
+            timeoutMs: deps.config.wakeTimeoutMs,
+            signal: AbortSignal.any([exec.signal, cancelled.signal]),
+            watch: handler => ctx.on('agent/status', (payload) => {
+              handler({ agent: payload.agent, agentId: String(payload.agent.id), status: payload.status })
+            }),
+            // Resolve from the Agent that just went idle: a web or desktop composition mounts
+            // compaction inside the agent preset, so the host context has no backend to offer.
+            compact: (idleAgent) => {
+              const engine = compactionFor(ctx, idleAgent)
+              if (engine === undefined) throw new Error(noCompactionBackendMessage(roleId))
+              return engine.compactNow(idleAgent, exec.signal)
+            },
+          })
+          try {
+            await ctx.subagents.sendMessage(agent, childId, textContent(maintenancePrompt(roleId)), { signal: exec.signal })
+          } catch (error) {
+            const reason = error instanceof Error ? error.message : String(error)
+            cancelled.abort(new Error(reason))
+            // The wake failed, so the pending edge promise is superseded; keep it from surfacing as unhandled.
+            void edge.catch(() => {})
+            throw new Error(`role_compact: could not wake child ${childId} of role "${roleId}" for compaction: ${reason}`)
+          }
+          const outcome = await edge
+          result = outcome.result
+          compactedAgent = outcome.agent
+        } finally {
+          roster.endMaintenance(roleId)
         }
-        const outcome = await edge
-        result = outcome.result
-        compactedAgent = outcome.agent
       }
 
       // Read the shrunken surface through the shared source, so the number this call reports is

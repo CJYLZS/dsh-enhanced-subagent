@@ -78,7 +78,7 @@ Typical flow:
 ## Requirements
 
 - `@deepseek-ai/dsh-session` at or above `0.2.2-rc.1`: roles and bindings are session plugin records, and the plugin refuses to load on a host that cannot store them (the error names the host version).
-- A compaction backend (`ctx.compaction`) for `role_compact`; every other tool works without one, and `role_compact` reports the missing service instead of degrading silently.
+- A compaction backend for `role_compact`: web and desktop compositions mount it per agent preset under `isolate: { compaction: true }`, so it is read through `agentPresets.serviceFor(agent, 'compaction')`; compositions without presets (headless) keep it on `ctx.compaction`. Every other tool works without one, and `role_compact` reports the missing service instead of degrading silently.
 - `ctx.tokenMeter` and `ctx.sessionQuery` are optional: without them the plugin reports state without numbers (`unknown`), never a guess.
 
 ## Development

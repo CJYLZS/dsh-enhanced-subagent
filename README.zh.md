@@ -85,7 +85,7 @@ dsh plugin --profile <你的 profile> add /absolute/path/to/lib/dsh-enhanced-sub
 ## 依赖前提
 
 - `@deepseek-ai/dsh-session` 不低于 `0.2.2-rc.1`：角色与槽位是会话 plugin record，宿主无法存储时插件直接拒绝加载，并在错误里带出宿主版本。
-- `role_compact` 需要压缩后端（`ctx.compaction`）；其余工具不受影响，缺后端时 `role_compact` 明确报错而不是静默降级。
+- `role_compact` 需要压缩后端：web、desktop 组成把它按 agent preset 挂在 `isolate: { compaction: true }` 里，通过 `agentPresets.serviceFor(agent, 'compaction')` 读取；没有 preset 的组成（headless）才用 `ctx.compaction`。其余工具不受影响，缺后端时 `role_compact` 明确报错而不是静默降级。
 - `ctx.tokenMeter` 与 `ctx.sessionQuery` 是可选的测量来源：缺了就只报状态不报数字（`unknown`），不猜。
 
 ## 开发

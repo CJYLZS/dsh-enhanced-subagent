@@ -1,6 +1,6 @@
 # Agent Note: 角色管理面板与设置页
 
-Status: proposed
+Status: implemented
 
 ## Problem
 
@@ -8,7 +8,7 @@ Status: proposed
 
 同时产品里没有本插件的客户端半边：设置页、侧栏都不可达。
 
-## Proposal
+## Decision
 
 ### 两个面，职责不重叠
 
@@ -70,11 +70,13 @@ POST /dsh-enhanced-subagent/roles/delete   { session, roleId, stop? }
 - 暴露字段用 `.volatile()`；`resolveConfig` 返回一个**读取时才取值**的包装（每次访问 `.get()`），现有调用点（`deps.config.budgetRatio` 等）不变。
 - 设置页的 namespace 是**profile entry id**（`enhanced-subagent`），不是包名。
 
-### 两个 id 不是同一个
+### 三个 id 不是同一个
 
 - **entry id** `enhanced-subagent`：settings namespace、`configForms.get(...)`。
-- **包名** `dsh-enhanced-subagent`：client bundle 注册 id（`__ModuleLoader__.load({ id })`）、`plugins.*` 的 key。
-写错任何一个的表现都是"页面不出现"，不是报错。
+- **包名** `dsh-enhanced-subagent`：client bundle 注册 id（`__ModuleLoader__.load({ id })`）、`plugins.*` 的 key、tab 类型的 `id`、面板体的 `key`。
+- **tab kind** `dshRoles`：内容族，`openTab` / `openTabIn` 与头部 chip 用它。
+
+写错前两个的表现都是"页面不出现"，不是报错；面板体的 `key` 与 tab 类型的 `id` 不一致时，tab 能打开但是空的。
 
 ### UI 风格
 
@@ -91,15 +93,19 @@ POST /dsh-enhanced-subagent/roles/delete   { session, roleId, stop? }
 - **面板直接写 plugin record（客户端拼事件）**：会话日志只能由宿主写；客户端写入会破坏 append-only 与投影。否决。
 - **新开一个 Remote/Typert 服务而非 HTTP 路由**：本插件现在没有任何 RPC 面，HTTP 路由 + 同源 cookie 是最小代价，`dsh-browser` 已证明可行。将来若要被别的插件消费再升级为服务。
 
-## Acceptance criteria
+## Consequences
 
-- `pnpm run typecheck && pnpm test && pnpm run build` 全绿；新增测试至少覆盖：实时配置读取、路由参数校验（未知 action / 越界 / 非运行会话）、设置页字段表与 schema 的 volatile 字段对账、client bundle 的注册 id 等于包名。
-- 真机（由 lead 执行）：设置页改 `budgetRatio` → 下一次 `role_dispatch` 的预算随之变化；右栏列出当前会话角色且数字与 `role_list` 一致；面板里改预算后模型下一次 `role_list` 读到新值；压缩/删除在面板里可用；顶部 chip 在没有角色时不渲染。
-- 文档：`docs/DESIGN.zh.md` 增加工具面之外的界面一节；`AGENTS.md` 的"不导出 Config schema"改成"schema 只做表单与范围，跨字段校验仍在 resolveConfig"；本笔记落地后移到 `implemented/`。
+**已落地**：设置页（`src/client/settings.tsx` + `settings-layout.ts`）、右栏「角色」tab（`panel.tsx`）、会话头部 chip（`chip.tsx`）、共用的轮询 store（`roles-store.ts`）与决策层（`panel-model.ts`）。宿主侧在前一步就位（§10.2–10.3）。接线细节与代价写在 `docs/DESIGN.zh.md` §10.4–10.5，这里只留取舍。
 
-## Risks
+**两处偏离提案的地方**：
 
-- schema 与本插件的手工校验形成第二份定义：靠"schema 只管范围、resolveConfig 管跨字段"划清，并在测试里对账。
-- 新路由是模型之外的第二个写入源：必须与工具共用同一份动作层与校验，否则会出现"面板能写、工具拒收"的分叉。
-- 客户端的轮询与重渲染成本：1.5s 一次，面板关闭即停。
-- 人在面板里改 `model` 不会影响已在跑的 child，只影响下一次启动或下一次派活；UI 必须写清楚，否则会被当成缺陷。
+- 客户端 `inject` 没有把 `sidebarRightTabs` / `sidebarRight` 写进必需项。提案默认"有右栏"，但 `inject` 是全有全无：写进去等于让一个没有右栏的组成连设置页都不加载。改成每个面各自 `ctx.inject([...])` 等自己的服务，三个面互不牵连。
+- header chip 从"有会话头就有 1.5s 一次读"这个事实出发：chip 必须知道有没有角色，所以它在会话头开着时不会静默。要彻底静默需要宿主侧推送，v1 不做。
+
+**残留下来的取舍**：
+
+- schema 与本插件的手工校验仍是两份定义，靠"schema 只管范围、`resolveConfig` 管跨字段"划清，由 `test/settings-layout.test.ts` 对账；面板的写入也走同一份 `role-fields.ts`，所以不会出现"面板能写、工具拒收"。
+- 面板与 chip 的数字复用宿主 `budget.ts` 的 `formatTokens`（整千），与 `role_list`、自动通知逐字一致；`test/panel-model.test.ts` 钉住读数与降级分支。
+- 人在面板里改 `model` 不影响已在跑的 child，只影响下一次启动或下一次派活；这一点写进了面板文案，否则会被当成缺陷。
+
+**尚未验证**：真机（活宿主上的写请求、压缩、删除、chip 跳转）没有跑过，只做了产物级接线冒烟（按 loader 契约加载 `lib/client.js`，假 ctx 跑 `apply()`，核对三处注册与 disposer）。真机需要隔离 `DSH_HOME`（`D:\dsh-verify\`），清单见 `AGENTS.md`「真机验证」。

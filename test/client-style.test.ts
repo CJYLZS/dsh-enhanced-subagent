@@ -24,6 +24,8 @@ const ALLOWED = [
   '--dsw-alias-label-secondary',
   '--dsw-alias-label-tertiary',
   '--dsw-alias-state-error-primary',
+  '--dsw-alias-state-warn-primary',
+  '--dsw-alias-state-warn-secondary',
   '--dsw-radius-md',
 ] as const
 

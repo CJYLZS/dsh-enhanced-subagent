@@ -242,7 +242,7 @@ budget = role.budgetTokens
 
 ## 10. 界面与宿主 HTTP 面
 
-界面分两个面，职责不重叠：设置页（`settings.section`，root 作用域）管全局默认值，**已实现**；右侧栏「角色」tab（会话作用域）管当前会话的角色，**尚未实现**。本节记录两个面共用的宿主侧基础与设置页的客户端半边。
+界面分两个面，职责不重叠：设置页（`settings.section`，root 作用域）管全局默认值；右侧栏「角色」tab（会话作用域）+ 会话头部 chip 管当前会话的角色与用量。两个面都已实现。本节记录它们共用的宿主侧基础、设置页与角色面板各自的客户端半边。
 
 ### 10.1 设置页的 schema 与实时值
 
@@ -313,7 +313,27 @@ POST /dsh-enhanced-subagent/roles/delete   { session, roleId, stop? }
 
 **样式**：只用内联样式与 ui-theme 的 `--dsw-*` 语义 token，`var()` 里不写兜底，也不写任何字面色值（`test/client-style.test.ts` 双向盯住 token 名单）。材料照官方设置卡片：控件 `bg-layer-3` + `border-l4` 0.5px + `radius-md`，标签 13px/500 primary，说明 12px tertiary。
 
-**还差什么**：右侧栏「角色」tab（`kind: 'dshRoles'`、`multiple: false`、`keepMounted: true`、guide order 41）、会话头部 chip（没有角色时渲染 null），以及它们要的轮询与二次确认；宿主侧的只读 `GET` 与三个写操作已经在 §10.3 就位。
+### 10.5 角色面板与会话头部 chip（客户端半边）
+
+**交付面**：右栏 tab 由两段注册组成，都进 `ctx.effect`。
+
+| 段 | 调用 | 关键值 |
+|---|---|---|
+| 类型 | `ctx.sidebarRightTabs.register` | `id` = 包名，`kind` = `dshRoles`，`multiple: false`，`keepMounted: true`，`priority: 'extension'`，guide `order: 41` |
+| 面板体 | `ctx.slots.register({ name: 'sidebar.right.pane.tab', key })` | `key` 必须等于类型的 `id`（同一个 `PLUGIN_ID`），否则台账册找不到身体，表现为"tab 打开是空的" |
+| 头部 chip | `ctx.slots.register({ name: 'conversation.session.header.actions', id, order: 30 })` | 无角色时渲染 `null`，点击 `ctx.sidebarRight.openTabIn(sessionId, 'dshRoles')` |
+
+**三个 id 不是同一个**：entry id（设置命名空间）、包名（bundle 注册 id、tab 类型的 `id`、面板体的 `key`）、tab kind（内容族，`openTab` 与 chip 用它）。前两个由 `test/client-ids.test.ts` 对着 `cordis.patch.yml` 与 `package.json` 收账；第三个只有一处常量。
+
+**服务缺失的降级**：客户端 `inject` 只写 `slots` + `locale`。右栏的两个服务各自用 `ctx.inject([...])` 等，因为 `inject` 是全有全无——把右栏服务写进必需项，一个没有右栏的组成会连设置页一起不加载。三个面因此互不牵连。
+
+**数据只有一条路**：面板与 chip 读同一个 store（`src/client/roles-store.ts`），按 session 引用计数订阅：首个订阅者立刻读一次、每 1500ms 轮询，最后一个退订就停表。面板收起时 `tab.visible` 为假，停止自身订阅；chip 常驻所以会话头开着就有一次 1.5s 的读——这是"chip 必须知道有没有角色"的代价，不是泄漏。
+
+**数字同源同词**：用量文案复用宿主 `src/budget.ts` 的 `formatTokens` / `MAX_RENDERED_PERCENT`（整千为 `18k`，与 `role_list`、自动通知逐字一致），band 名在两种语言里都保持 `quiet` / `watch` / `approaching` / `over`。`test/panel-model.test.ts` 钉住这些读数与各降级分支：只有窗口没有预算时给 `18k/40k`（不给百分比，因为窗口不是预算），什么都没测到给 `—`。
+
+**面板不派活**：派活仍由模型驱动，避免人与模型同时往同一个 child 派。面板只做四件人该做的事：看（角色表、状态、用量、结果数）、改（persona / model / preset / 预算 / maxDepth，清空即回默认）、压缩（冷角色先二次确认，文案写明"会唤醒一次、一个总结请求 + 一个确认回合"）、删除（默认不杀在跑的子代理，`stop` 才是显式杀）。写操作走 §10.3 的同一个动作层，完成后立即重读。
+
+**已知表现**：在面板里改 `model` 只影响下一次派活或下一次启动，不影响已在跑的 child——UI 上写清楚了，否则会被当成缺陷。
 
 ## 11. 失败模式
 

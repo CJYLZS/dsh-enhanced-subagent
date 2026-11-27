@@ -23,6 +23,7 @@ import {
   FIELD_COPY,
   FIELD_PLACEMENTS,
   GROUP_COPY,
+  PERCENT_FIELDS,
   VISIBLE_GROUP,
   advancedSummary,
   budgetFieldInForce,
@@ -30,12 +31,15 @@ import {
   foldedPlacements,
   hintKeyFor,
   integerFrom,
+  isPercentField,
   millisecondsOf,
   numberFrom,
   overriddenCount,
   pageOverridden,
+  percentOfRatio,
   placementsIn,
   ratioHintKey,
+  ratioOfPercent,
   renderedPlacements,
   restoreFields,
   secondsOf,
@@ -239,5 +243,24 @@ describe('numeric input', () => {
     }
     // A browser's arithmetic can land below the integer the schema requires.
     assert.equal(millisecondsOf(119.99999999999999), 120_000)
+  })
+
+  it('shows the three shares as percentages, because that is what their labels say', () => {
+    // The configuration stores `0.5`; a row labelled `（%）` that held `0.5`
+    // would be a label lying about its own control.
+    assert.deepEqual([...PERCENT_FIELDS], ['budgetRatio', 'watchRatio', 'approachRatio'])
+    assert.equal(isPercentField('budgetRatio'), true)
+    assert.equal(isPercentField('maxRoles'), false)
+    assert.equal(percentOfRatio(0.5), 50)
+    assert.equal(percentOfRatio(0.045), 5)
+    assert.equal(ratioOfPercent('50'), 0.5)
+    assert.equal(ratioOfPercent('4.5'), 0.045)
+    // A cleared field is no value, not zero: writing zero would be a share the
+    // host refuses, and the refusal would read as a failure to save.
+    assert.equal(ratioOfPercent(''), undefined)
+    assert.equal(ratioOfPercent('nope'), undefined)
+    for (const ratio of [0.01, 0.05, 0.5, 0.79]) {
+      assert.equal(ratioOfPercent(String(percentOfRatio(ratio))), ratio)
+    }
   })
 })

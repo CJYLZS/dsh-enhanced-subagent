@@ -7,7 +7,7 @@ import { saveRole } from '../src/actions.ts'
 import { resolveConfig } from '../src/config.ts'
 import { SLOT_RECORD } from '../src/records.ts'
 import { RosterStore } from '../src/roster.ts'
-import { ROLES_PATH, RouteError, readRouteRequest, registerRoleRoutes, runRouteRequest } from '../src/routes.ts'
+import { OPTIONS_PATH, ROLES_PATH, RouteError, readRouteRequest, registerRoleRoutes, runRouteRequest } from '../src/routes.ts'
 import { appendPluginRecord } from '../src/session-api.ts'
 import { registerRoleTools } from '../src/tools/roles.ts'
 
@@ -58,11 +58,15 @@ async function runTool(
 }
 
 describe('role route parsing', () => {
-  it('reads the four documented endpoints', () => {
+  it('reads the five documented endpoints', () => {
     assert.deepEqual(readRouteRequest('GET', `${ROLES_PATH}?session=session-a`, ''), {
       kind: 'list',
       session: 'session-a',
     })
+    assert.deepEqual(
+      readRouteRequest('GET', `${OPTIONS_PATH}?session=session-a`, ''),
+      { kind: 'options', session: 'session-a' },
+    )
     assert.deepEqual(
       readRouteRequest('POST', `${ROLES_PATH}/update`, JSON.stringify({
         session: 'session-a',
@@ -93,6 +97,9 @@ describe('role route parsing', () => {
     assert.throws(() => readRouteRequest('GET', '/dsh-other/roles', ''), /unknown route/u)
     assert.throws(() => readRouteRequest('POST', ROLES_PATH, '{}'), /not supported; use GET/u)
     assert.throws(() => readRouteRequest('GET', `${ROLES_PATH}/update`, ''), /not supported; use POST/u)
+    // The catalogues are a read of their own prefix; a write to it is refused
+    // the same way a write to the roles read is.
+    assert.throws(() => readRouteRequest('POST', OPTIONS_PATH, '{}'), /not supported; use GET/u)
   })
 
   it('requires the session query parameter', () => {
@@ -101,6 +108,7 @@ describe('role route parsing', () => {
       () => readRouteRequest('GET', `${ROLES_PATH}?session=`, ''),
       /"session" query parameter is required/u,
     )
+    assert.throws(() => readRouteRequest('GET', OPTIONS_PATH, ''), /"session" query parameter is required/u)
   })
 
   it('refuses unknown fields and names them', () => {
@@ -234,8 +242,93 @@ describe('role route responses', () => {
   })
 })
 
+describe('the options route', () => {
+  /**
+   * A context that serves exactly the catalogue services named, and no agents:
+   * the options read must not need a live session to answer.
+   */
+  function catalogueContext(services: Record<string, unknown>) {
+    return { get: (name: string) => services[name] }
+  }
+
+  /** A preset registry stand-in, as `remoteExportList` reports it. */
+  const presets = {
+    remoteExportList: async () => ({
+      presets: [
+        { id: 'standard', isDefault: true },
+        { id: 'mine', isDefault: false, name: 'Mine', description: 'Mine only', broken: 'cannot mount' },
+      ],
+    }),
+  }
+
+  /** An LLM runtime stand-in, as the catalogue methods report it. */
+  const llm = {
+    listConfigurableProviders: () => [
+      { provider: 'deepseek', displayName: 'DeepSeek', settingsNs: 'llm', settingsPath: [] },
+    ],
+    listProviders: () => [{ id: 'deepseek', name: 'deepseek' }],
+    listModels: async (provider: string) => [{ provider, id: 'deepseek-v4', name: 'DeepSeek V4' }],
+  }
+
+  it('answers both catalogues when both services are there', async () => {
+    const ctx = catalogueContext({ agentPresets: presets, llm })
+    const answer = await runRouteRequest(ctx as never, deps(), {
+      kind: 'options',
+      session: 'session-a',
+    }, signal)
+    assert.equal(answer.session, 'session-a')
+    assert.deepEqual(answer.presets, [
+      { id: 'standard', isDefault: true },
+      { id: 'mine', isDefault: false, name: 'Mine', description: 'Mine only', broken: 'cannot mount' },
+    ])
+    assert.deepEqual(answer.models, [{
+      provider: 'deepseek',
+      providerName: 'DeepSeek',
+      models: [{ id: 'deepseek-v4', name: 'DeepSeek V4' }],
+    }])
+  })
+
+  it('answers 200 with the missing key, not an error, when a service is absent', async () => {
+    // "This deployment has no preset registry" is a composition, not a failure:
+    // the panel falls back to a text control for that one field.
+    const answer = await runRouteRequest(catalogueContext({ llm }) as never, deps(), {
+      kind: 'options',
+      session: 'session-a',
+    }, signal)
+    assert.equal(answer.presets, undefined)
+    assert.notEqual(answer.models, undefined)
+
+    const onlyPresets = await runRouteRequest(catalogueContext({ agentPresets: presets }) as never, deps(), {
+      kind: 'options',
+      session: 'session-a',
+    }, signal)
+    assert.equal(onlyPresets.models, undefined)
+    assert.notEqual(onlyPresets.presets, undefined)
+  })
+
+  it('answers with no catalogues at all rather than failing', async () => {
+    const answer = await runRouteRequest(catalogueContext({}) as never, deps(), {
+      kind: 'options',
+      session: 'session-a',
+    }, signal)
+    assert.deepEqual(answer, { session: 'session-a' })
+  })
+
+  it('drops a catalogue it cannot read instead of refusing the request', async () => {
+    const failing = {
+      remoteExportList: async () => { throw new Error('registry is not ready') },
+    }
+    const answer = await runRouteRequest(catalogueContext({ agentPresets: failing, llm }) as never, deps(), {
+      kind: 'options',
+      session: 'session-a',
+    }, signal)
+    assert.equal(answer.presets, undefined)
+    assert.notEqual(answer.models, undefined)
+  })
+})
+
 describe('role route registration', () => {
-  /** A scoped context that records the route and hands back its disposer. */
+  /** A scoped context that records the routes and hands back their disposers. */
   function registrationContext(rejection: 401 | 403 | undefined) {
     const routes: {
       kind: string
@@ -247,6 +340,8 @@ describe('role route registration', () => {
       inject: (services: readonly string[], body: (scoped: unknown) => void) => {
         assert.deepEqual([...services], ['webServer', 'connection'])
         body({
+          // The scoped context of a composition that has no catalogue services.
+          get: () => undefined,
           effect: (effect: () => unknown) => {
             disposers.push(effect() as () => void)
             return () => {}
@@ -264,10 +359,13 @@ describe('role route registration', () => {
     return { ctx, routes, disposers }
   }
 
-  it('registers one prefix route whose disposer removes it', () => {
+  it('registers one prefix per read, under one disposer', () => {
     const { ctx, routes, disposers } = registrationContext(undefined)
     registerRoleRoutes(ctx as never, deps())
-    assert.deepEqual(routes.map(route => [route.kind, route.path]), [['prefix', ROLES_PATH]])
+    assert.deepEqual(routes.map(route => [route.kind, route.path]), [
+      ['prefix', ROLES_PATH],
+      ['prefix', OPTIONS_PATH],
+    ])
     assert.equal(disposers.length, 1)
     disposers[0]?.()
     assert.equal(routes.length, 0)
@@ -285,5 +383,24 @@ describe('role route registration', () => {
     await routes[0]?.handler({ headers: {}, method: 'GET', url: `${ROLES_PATH}?session=session-a` }, response)
     assert.deepEqual(written, [401])
     assert.equal(body, 'Unauthorized')
+  })
+
+  it('serves the options read on its own prefix through the same handler', async () => {
+    const { ctx, routes } = registrationContext(undefined)
+    registerRoleRoutes(ctx as never, deps())
+    const options = routes.find(route => route.path === OPTIONS_PATH)
+    assert.notEqual(options, undefined)
+    let status = 0
+    let body = ''
+    const response = {
+      on: () => {},
+      writeHead: (code: number) => { status = code },
+      end: (text: string) => { body = text },
+    }
+    // The scoped context has no catalogue services: the read answers 200 with
+    // neither key, which is the composition that has no lists to offer.
+    await options?.handler({ headers: {}, method: 'GET', url: `${OPTIONS_PATH}?session=session-a` }, response)
+    assert.equal(status, 200)
+    assert.deepEqual(JSON.parse(body), { session: 'session-a' })
   })
 })

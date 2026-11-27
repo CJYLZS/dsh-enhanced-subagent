@@ -12,14 +12,19 @@
  * port. Connection's {@link HostConnectionHandle.requestRejection} applies the
  * Host/Origin check and browser authentication first.
  *
- * One prefix registration serves the four documented endpoints:
+ * Two prefix registrations serve the five documented endpoints:
  *
  * ```
  * GET  /dsh-enhanced-subagent/roles?session=<id>
  * POST /dsh-enhanced-subagent/roles/update   { session, roleId, patch }
  * POST /dsh-enhanced-subagent/roles/compact  { session, roleId, resume? }
  * POST /dsh-enhanced-subagent/roles/delete   { session, roleId, stop? }
+ * GET  /dsh-enhanced-subagent/options?session=<id>
  * ```
+ *
+ * The last one is a separate prefix on purpose rather than a fifth path under
+ * `/roles/`: everything below `/roles/` is a write action, so a read that lived
+ * there would be one `readRouteRequest` edit away from being treated as one.
  *
  * Route parsing is pure and separately testable; only {@link runRouteRequest}
  * touches the host.
@@ -37,12 +42,21 @@ import { compactRole, removeRole, updateRole } from './actions.ts'
 import { ToolInputError, optionalBoolean, readObject, rejectUnknownKeys, requireString } from './args.ts'
 import type { RolePatch } from './role-fields.ts'
 import { readRolePatch } from './role-fields.ts'
+import { describeRoleOptions } from './role-options.ts'
 import { SessionId } from './session-api.ts'
 import type { SessionRoster } from './roster.ts'
 import { describeRoles, describeRolesMeasured, knownRoles, roleEntry } from './view.ts'
 
 /** Path the role panel reads and writes through. */
 export const ROLES_PATH = '/dsh-enhanced-subagent/roles'
+
+/**
+ * Path the role panel reads the host's catalogues from.
+ *
+ * Registered as its own prefix, never as `${ROLES_PATH}/options`: every path
+ * below {@link ROLES_PATH} is parsed as a write action.
+ */
+export const OPTIONS_PATH = '/dsh-enhanced-subagent/options'
 
 /** Write actions the route accepts below {@link ROLES_PATH}. */
 export const ROLE_ACTIONS = ['update', 'compact', 'delete'] as const
@@ -62,6 +76,18 @@ export type RouteRequest =
   | {
     /** Read every role of one live session. */
     readonly kind: 'list'
+    /** Session named by the query string. */
+    readonly session: string
+  }
+  | {
+    /**
+     * Read the catalogues a role field picks from.
+     *
+     * The session is read for symmetry with every other route on this path and
+     * for the panel's own bookkeeping; the catalogues it answers with belong to
+     * the deployment, so the read does not require a live agent.
+     */
+    readonly kind: 'options'
     /** Session named by the query string. */
     readonly session: string
   }
@@ -130,6 +156,14 @@ export class RouteError extends Error {
 export function readRouteRequest(method: string, target: string, body: string): RouteRequest {
   const url = new URL(target, 'http://localhost')
   const pathname = url.pathname
+  if (pathname === OPTIONS_PATH) {
+    if (method !== 'GET') throw new RouteError(405, `${method} ${OPTIONS_PATH} is not supported; use GET`)
+    const session = url.searchParams.get('session')
+    if (session === null || session === '') {
+      throw new RouteError(400, `"session" query parameter is required, for example ${OPTIONS_PATH}?session=<id>`)
+    }
+    return { kind: 'options', session }
+  }
   if (pathname === ROLES_PATH) {
     if (method !== 'GET') throw new RouteError(405, `${method} ${ROLES_PATH} is not supported; use GET`)
     const session = url.searchParams.get('session')
@@ -139,7 +173,10 @@ export function readRouteRequest(method: string, target: string, body: string): 
     return { kind: 'list', session }
   }
   if (!pathname.startsWith(`${ROLES_PATH}/`)) {
-    throw new RouteError(404, `unknown route ${JSON.stringify(pathname)}; use ${ROLES_PATH} or one of its actions`)
+    throw new RouteError(
+      404,
+      `unknown route ${JSON.stringify(pathname)}; use ${ROLES_PATH}, one of its actions, or ${OPTIONS_PATH}`,
+    )
   }
   if (method !== 'POST') throw new RouteError(405, `${method} is not supported; use POST with a JSON body`)
   const action = pathname.slice(ROLES_PATH.length + 1)
@@ -260,6 +297,12 @@ export async function runRouteRequest(
   request: RouteRequest,
   signal: AbortSignal,
 ): Promise<Record<string, unknown>> {
+  // The catalogues belong to the deployment, not to one conversation, so this
+  // read answers without a live agent: a panel whose session is closing still
+  // needs them to offer a value for the next role it edits.
+  if (request.kind === 'options') {
+    return { session: request.session, ...await describeRoleOptions(ctx) }
+  }
   const agent = liveAgent(ctx, request.session)
   const roster = deps.roster.stateOf(agent.session)
   switch (request.kind) {
@@ -300,11 +343,16 @@ export async function runRouteRequest(
  */
 export function registerRoleRoutes(ctx: Context, deps: ActionDeps): void {
   ctx.inject(['webServer', 'connection'], (scoped) => {
-    scoped.effect(() => scoped.webServer.register({
-      kind: 'prefix',
-      path: ROLES_PATH,
-      handler: (request, response) => handleRequest(scoped, deps, request, response),
-    }), 'dsh-enhanced-subagent: role routes')
+    scoped.effect(() => {
+      const routes = [ROLES_PATH, OPTIONS_PATH].map(path => scoped.webServer.register({
+        kind: 'prefix',
+        path,
+        handler: (request, response) => handleRequest(scoped, deps, request, response),
+      }))
+      // One disposer for both prefixes: a reload that dropped only one would
+      // leave a route answering with no plugin behind it.
+      return () => { for (const dispose of routes) dispose() }
+    }, 'dsh-enhanced-subagent: role routes')
   })
 }
 

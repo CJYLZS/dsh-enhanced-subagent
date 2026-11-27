@@ -36,7 +36,9 @@ import {
   numberFrom,
   overriddenCount,
   pageOverridden,
+  percentOfRatio,
   placementsIn,
+  ratioOfPercent,
   restoreFields,
   secondsOf,
   visiblePlacements,
@@ -210,6 +212,32 @@ export function EnhancedSubagentSettingsSection(
     if (next !== undefined) write(field, next)
   }
 
+  /**
+   * One share's control, printed as a percentage.
+   *
+   * The stored value is a share (the arithmetic and the host's own bounds are
+   * written in those), and the label says so in percent: `50` is half the
+   * window. The fraction is the one unit the user never has to see.
+   * @param field - the share being edited.
+   * @param max - the highest whole percent this field accepts.
+   * @returns the input.
+   */
+  const ratioControl = (field: 'budgetRatio' | 'watchRatio' | 'approachRatio', max: number): ReactElement => (
+    <input
+      style={styles.number}
+      aria-label={t(FIELD_COPY[field].label)}
+      type="number"
+      min={1}
+      max={max}
+      step={1}
+      value={percentOfRatio(value[field])}
+      onChange={(event) => {
+        const ratio = ratioOfPercent(event.target.value)
+        if (ratio !== undefined) write(field, ratio)
+      }}
+    />
+  )
+
   /** The control one placed field renders. */
   const control = (field: keyof EnhancedSubagentSettingsView): ReactElement | null => {
     // The row's visible label sits beside the control rather than on it, so each
@@ -233,18 +261,7 @@ export function EnhancedSubagentSettingsSection(
           </div>
         )
       case 'budgetRatio':
-        return (
-          <input
-            style={styles.number}
-            aria-label={name}
-            type="number"
-            min={0.01}
-            max={0.79}
-            step={0.01}
-            value={value.budgetRatio}
-            onChange={(event) => { writeNumber('budgetRatio', event.target.value) }}
-          />
-        )
+        return ratioControl('budgetRatio', 79)
       case 'budgetTokens':
         // Empty is the configured answer, not zero: clearing the field is how a
         // user goes back to the ratio.
@@ -267,31 +284,9 @@ export function EnhancedSubagentSettingsSection(
           />
         )
       case 'watchRatio':
-        return (
-          <input
-            style={styles.number}
-            aria-label={name}
-            type="number"
-            min={0.01}
-            max={0.99}
-            step={0.01}
-            value={value.watchRatio}
-            onChange={(event) => { writeNumber('watchRatio', event.target.value) }}
-          />
-        )
+        return ratioControl('watchRatio', 99)
       case 'approachRatio':
-        return (
-          <input
-            style={styles.number}
-            aria-label={name}
-            type="number"
-            min={0.01}
-            max={0.99}
-            step={0.01}
-            value={value.approachRatio}
-            onChange={(event) => { writeNumber('approachRatio', event.target.value) }}
-          />
-        )
+        return ratioControl('approachRatio', 99)
       case 'maxRoles':
         return (
           <input

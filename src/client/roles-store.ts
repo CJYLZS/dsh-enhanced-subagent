@@ -19,7 +19,7 @@
  * refused or the network failed while still showing what it last knew. The chip
  * treats a failed read as "nothing to show" and stays out of the header.
  */
-import { readRoleList, type RoleEntry } from './panel-model.ts'
+import { readRoleList, readRoleOptions, type RoleEntry, type RoleOptions } from './panel-model.ts'
 
 /**
  * The host path this store reads and writes.
@@ -30,6 +30,16 @@ import { readRoleList, type RoleEntry } from './panel-model.ts'
  * reconciles the two spellings.
  */
 export const ROLES_PATH = '/dsh-enhanced-subagent/roles'
+
+/**
+ * The host path the panel reads the host's catalogues from.
+ *
+ * A second prefix on the host side, never `/roles/options`: everything below
+ * `/roles/` is a write action. Reconciled against `src/routes.ts` by the same
+ * test that checks {@link ROLES_PATH}.
+ */
+export const OPTIONS_PATH = '/dsh-enhanced-subagent/options'
+
 
 /** How often an open panel re-reads the role table. */
 export const POLL_INTERVAL_MS = 1500
@@ -182,6 +192,47 @@ export function subscribe(sessionId: string, listener: () => void): () => void {
  */
 export function refresh(sessionId: string): Promise<void> {
   return load(sessionId)
+}
+
+/**
+ * The catalogues one session's panel has already read.
+ *
+ * Keyed by session and holding the promise, so two rows expanded in a row share
+ * one request. The catalogues do not change while a page lives (they are the
+ * deployment's declarations), which is why nothing re-reads them after a write.
+ */
+const optionReads = new Map<string, Promise<RoleOptions>>()
+
+/**
+ * Read the host's model and preset catalogues, once per session.
+ *
+ * A failure is not cached: the field falls back to its text control for now,
+ * and expanding a row again asks once more. Nothing here throws, because the
+ * panel must stay usable when a catalogue is not.
+ * @param sessionId - the session whose panel is asking.
+ * @returns whichever catalogues the host could report.
+ */
+export function loadOptions(sessionId: string): Promise<RoleOptions> {
+  const existing = optionReads.get(sessionId)
+  if (existing !== undefined) return existing
+  const read = (async (): Promise<RoleOptions> => {
+    try {
+      const response = await fetch(`${OPTIONS_PATH}?session=${encodeURIComponent(sessionId)}`, {
+        headers: { Accept: 'application/json' },
+        cache: 'no-store',
+      })
+      const payload: unknown = await response.json().catch(() => undefined)
+      if (!response.ok) throw new Error(messageOf(payload, `${response.status} ${response.statusText}`))
+      return readRoleOptions(payload)
+    } catch {
+      // Forget the attempt so the next expansion can retry, and answer "no
+      // list" so the field keeps the control that always works.
+      optionReads.delete(sessionId)
+      return {}
+    }
+  })()
+  optionReads.set(sessionId, read)
+  return read
 }
 
 /** The write actions the route accepts. */

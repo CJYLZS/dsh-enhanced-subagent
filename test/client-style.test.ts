@@ -20,12 +20,11 @@ const ALLOWED = [
   '--dsw-alias-bg-layer-3',
   '--dsw-alias-border-l2',
   '--dsw-alias-border-l4',
+  '--dsw-alias-interactive-bg-hover',
   '--dsw-alias-label-primary',
   '--dsw-alias-label-secondary',
   '--dsw-alias-label-tertiary',
   '--dsw-alias-state-error-primary',
-  '--dsw-alias-state-warn-primary',
-  '--dsw-alias-state-warn-secondary',
   '--dsw-radius-md',
 ] as const
 

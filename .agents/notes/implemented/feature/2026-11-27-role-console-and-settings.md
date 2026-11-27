@@ -2,6 +2,8 @@
 
 Status: implemented
 
+> 「右栏」与「UI 风格」两节的行内容/文案已被 [角色面板与会话头部 chip 的界面规格（对照 DSH 自身）](2026-11-27-panel-ui-align.md) 部分取代；其余取舍仍然有效。
+
 ## Problem
 
 角色目前只有模型侧入口：人要看"这个会话有哪些角色、各占多少、什么时候该压"，只能让模型调 `role_list` 转述；要改一个角色的预算或 persona，也只能让模型重新 `role_create`。默认值（预算比例、官方 `subagent` 策略）只能改 profile 的 patch 文件。

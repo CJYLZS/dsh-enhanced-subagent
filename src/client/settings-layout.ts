@@ -288,6 +288,47 @@ export function integerFrom(text: string): number | undefined {
 }
 
 /**
+ * The fields the page shows as a percentage of a whole.
+ *
+ * The configuration stores these as shares (`0.5`), because that is what the
+ * budget arithmetic and the host's own bounds are written in. A person reads a
+ * percentage: a row labelled `预算比例（%）` that held `0.5` would be a label
+ * lying about its own control, and expecting the reader to divide by a hundred
+ * is exactly the sort of conversion this page exists to avoid.
+ */
+export const PERCENT_FIELDS = ['budgetRatio', 'watchRatio', 'approachRatio'] as const
+
+/** One field the page shows as a percentage. */
+export type PercentField = typeof PERCENT_FIELDS[number]
+
+/** Whether a field's control prints a percentage. */
+export function isPercentField(field: keyof EnhancedSubagentSettingsView): field is PercentField {
+  return (PERCENT_FIELDS as readonly string[]).includes(field)
+}
+
+/**
+ * The percent one stored share shows.
+ * @param ratio - the configured share.
+ * @returns the whole percent the input holds.
+ */
+export function percentOfRatio(ratio: number): number {
+  return Math.round(ratio * 100)
+}
+
+/**
+ * The share a typed percent stands for.
+ *
+ * An empty or unreadable field is no value at all, which is what keeps a
+ * half-cleared input from writing `0` over a working default.
+ * @param text - the input's current text.
+ * @returns the share, or `undefined` when the text is not a number.
+ */
+export function ratioOfPercent(text: string): number | undefined {
+  const percent = numberFrom(text)
+  return percent === undefined ? undefined : percent / 100
+}
+
+/**
  * The wake timeout in the unit the page shows.
  * @param milliseconds - the stored value.
  * @returns the same duration in seconds.

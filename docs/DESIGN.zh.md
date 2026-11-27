@@ -1,29 +1,29 @@
 # 设计：dsh-enhanced-subagent
 
-> 状态：设计定稿，工具面已实现（`src/`、`test/`、`lib/`）；界面落了宿主侧基础与**设置页**（第 10 节），右侧栏「角色」tab 与会话头部 chip 仍待做。改动本文件时同步 `AGENTS.md` 的常驻规则与 `.agents/notes/` 的决定记录；三处不要复述同一件事。
+> 状态：设计定稿，工具面已实现（`src/`、`test/`、`lib/`）；界面已实现三个面：宿主 HTTP 路由、设置页、右侧栏「角色」tab + 会话头部 chip（第 10 节）。改动本文件时同步 `AGENTS.md` 的常驻规则与 `.agents/notes/` 的决定记录；三处不要复述同一件事。
 
 ## 1. 问题
 
-DSH 的官方委派模型是**一次一个子代理**：
+DSH 的官方委派模型是**一次一个子智能体**：
 
 - `subagent` 每次调用都新建一个 child，复用它必须记住 UUID 再 `send_message`；
 - 父会话自己一压缩，手里那串 UUID 就没了（生态里 `dsh-compaction-carryover` 就是为补这个洞存在的）；
-- 子代理会在**自己的步骤边界**按 `compaction-basic` 的阈值（默认 `thresholdRatio 0.8`）自动压缩，父代理拦不住，任务中途被打断；
-- 官方 `maxActiveSubagents`（默认 8）只管同时存活数，不管"这个会话一共开了多少个子代理、每个还剩多少上下文"。
+- 子智能体会在**自己的步骤边界**按 `compaction-basic` 的阈值（默认 `thresholdRatio 0.8`）自动压缩，父代理拦不住，任务中途被打断；
+- 官方 `maxActiveSubagents`（默认 8）只管同时存活数，不管"这个会话一共开了多少个子智能体、每个还剩多少上下文"。
 
-结论：让子代理可复用，必须同时解决**名字**、**预算**、**时机**三件事。本插件只做这三件，不新增运行时。
+结论：让子智能体可复用，必须同时解决**名字**、**预算**、**时机**三件事。本插件只做这三件，不新增运行时。
 
 ## 2. 概念
 
 | 概念 | 定义 | 不是什么 |
 |---|---|---|
-| **role** | 一个有名字、可寻址、可复用的子代理**槽位**：id + 描述 + persona + 可选的模型路由/预设/预算 | 不是新 provider，不是新生命周期，不是 preset 的替代品 |
+| **role** | 一个有名字、可寻址、可复用的子智能体**槽位**：id + 描述 + persona + 可选的模型路由/预设/预算 | 不是新 provider，不是新生命周期，不是 preset 的替代品 |
 | **slot** | role 与一个具体 child session 的绑定，属于**某个父会话** | 不是跨会话共享的资源 |
 | **budget** | 这个 role 的上下文预算（token） | 不是引擎的压缩阈值（必须低于它） |
 | **band** | budget 占用的档位：`quiet` / `watch` / `approaching` / `over` | 不是动作，只是措辞与通知的开关 |
 | **result count** | 这个 role 已经收到过多少个任务 | 不是"任务是否完成"（那只有模型知道） |
 
-角色是**给模型看的外形**，子代理是**实现**。没有角色概念也能做复用，但模型就得记住一串 UUID；有角色概念，压缩、跨任务、跨轮次都还认得它。
+角色是**给模型看的外形**，子智能体是**实现**。没有角色概念也能做复用，但模型就得记住一串 UUID；有角色概念，压缩、跨任务、跨轮次都还认得它。
 
 ## 3. 数据模型
 
@@ -62,7 +62,7 @@ DSH 的官方委派模型是**一次一个子代理**：
 
 ### 3.4 槽位的兜底推导（v1 未实现）
 
-`subagent/catalog` 已经记录了父会话的直接子代理成员，且本插件派活时把 label 写成 `role:<id>`。因此槽位记录丢失时（插件中途安装、记录损坏）可以从 catalog 反推"这个 role 上一次绑的是哪个 child"。
+`subagent/catalog` 已经记录了父会话的直接子智能体成员，且本插件派活时把 label 写成 `role:<id>`。因此槽位记录丢失时（插件中途安装、记录损坏）可以从 catalog 反推"这个 role 上一次绑的是哪个 child"。
 
 v1 **不做**这件事：读 catalog 需要 `ctx.subagents.listChildren`，而该方法在 0.2.1-rc.2 从发布线移除（只有 0.2.2 开发线重新加回），把它设成硬依赖会让插件在发布宿主上直接不可用。槽位丢失时 `role_dispatch` 按"没有槽位"处理（新建一个 child），旧 child 留在父会话的 catalog 里。
 
@@ -85,10 +85,10 @@ v1 **不做**这件事：读 catalog 需要 `ctx.subagents.listChildren`，而�
 |---|---|---|---|
 | `role_create` | 建/改角色；同 id 覆盖，**保留槽位** | `id, description, persona?, model?, preset?, budget_tokens?, budget_ratio?, max_depth?` | id 非法、超出 `maxRoles`、预算越界 |
 | `role_list` | 概览；传 `role` 时返回该角色的完整测量 | `role?` | 未知 role |
-| `role_dispatch` | 派活：首次建子代理，之后续同一会话 | `role, task, force?, restart?` | 超预算且无 `force`、未知 role、子会话不可恢复 |
-| `role_compact` | 按主代理的决定压缩 | `role, resume?` | 角色无槽位、冷子代理且无 `resume`、未挂压缩后端、等待超时 |
-| `role_delete` | 删角色（墓碑），可选停掉子代理 | `role, stop?` | 未知 role |
-| `subagent_once` | 一次性子代理（守卫的逃生门） | `description, prompt, cwd?` | 与官方 `subagent` 一致的启动失败 |
+| `role_dispatch` | 派活：首次建子智能体，之后续同一会话 | `role, task, force?, restart?` | 超预算且无 `force`、未知 role、子会话不可恢复 |
+| `role_compact` | 按主代理的决定压缩 | `role, resume?` | 角色无槽位、冷子智能体且无 `resume`、未挂压缩后端、等待超时 |
+| `role_delete` | 删角色（墓碑），可选停掉子智能体 | `role, stop?` | 未知 role |
+| `subagent_once` | 一次性子智能体（守卫的逃生门） | `description, prompt, cwd?` | 与官方 `subagent` 一致的启动失败 |
 
 ### 4.1 角色卡
 
@@ -102,7 +102,7 @@ Task:
 <task>
 ```
 
-理由：子代理自己的历史会被压缩，只写在首条消息里的角色会丢。重复的是一张卡片，不是整段对话。
+理由：子智能体自己的历史会被压缩，只写在首条消息里的角色会丢。重复的是一张卡片，不是整段对话。
 
 ### 4.2 `role_dispatch` 的执行顺序
 
@@ -117,12 +117,12 @@ Task:
 ### 4.3 `role_compact`
 
 1. 取槽位；无槽位 → 报错（先派活）；
-2. 子代理**在跑** → 拒绝（不允许任务中途压缩）；
+2. 子智能体**在跑** → 拒绝（不允许任务中途压缩）；
 3. 常驻且空闲 → 从该 Agent 的 preset mount 取压缩后端，调 `compactNow(agent, signal)`；
 4. 冷且无 `resume` → 报错并给两条出路（先派活 / 传 `resume`）；
 5. 冷且 `resume: true` → 先订阅 `agent/status`，再发一条维护消息唤醒；收到该 child 的 `idle` 事件时，**在事件处理器里同步**调用 `compactNow`，然后把它的 promise 交出去等结果。成本是**一次总结请求 + 一个确认回合**，返回值里标明 `wokeChild`。确认回合是插件自己造的，不算结果：唤醒期间给角色打维护标记，settlement 只更新测量、不递增结果序号。
 
-**后端在哪里**：web、desktop 的 bundle 关掉了宿主平面的 `compaction-basic` 行，改成每个 agent preset 在 `cordis:group` + `isolate: { compaction: true }` 里各挂一份。服务因此不在宿主 ctx 上——`ctx.get('compaction')` 在 web/desktop 组成里恒为 `undefined`，只在 headless 组成里成立（那里没有 preset，后端留在宿主平面）。preset 注册表的 `serviceFor(agent, name)` 按 mount 读隔离区里的服务，是唯一可达路径；冷子代理必须先唤醒、拿到 Agent 才读得到。读到 `undefined` 时错误文案直接写明这一组成事实与修法（在启动该角色的 preset 里挂 `@deepseek-ai/dsh-compaction-basic`）。
+**后端在哪里**：web、desktop 的 bundle 关掉了宿主平面的 `compaction-basic` 行，改成每个 agent preset 在 `cordis:group` + `isolate: { compaction: true }` 里各挂一份。服务因此不在宿主 ctx 上——`ctx.get('compaction')` 在 web/desktop 组成里恒为 `undefined`，只在 headless 组成里成立（那里没有 preset，后端留在宿主平面）。preset 注册表的 `serviceFor(agent, name)` 按 mount 读隔离区里的服务，是唯一可达路径；冷子智能体必须先唤醒、拿到 Agent 才读得到。读到 `undefined` 时错误文案直接写明这一组成事实与修法（在启动该角色的 preset 里挂 `@deepseek-ai/dsh-compaction-basic`）。
 
 **为什么必须同步占槽**：宿主自己在同一个 idle 边缘结算——`subagent` manager 的 `watchLocalSettlement` 在 `await whenIdle()` 之后还有若干 `await` 才调用 `agent.runMaintenance` 关闭 activation。`runMaintenance` 是**同步占槽**的，先占者拥有该 idle 阶段：抢到 → 压缩期间 Agent 不会被释放，压缩能跑完；抢输 → `compactNow` 抛 `busy`，宿主的重试只是它自己的重试，插件立即返回明确的 `not-resident` 失败并给出重试路径，**绝不**退化成等到 `wakeTimeoutMs`。
 
@@ -152,7 +152,7 @@ Task:
 | 贡献 | 名字与位置 | 内容 |
 |---|---|---|
 | 系统提示段 | `enhanced-subagent:roles`，order = `TOOL_SUBAGENT + 1` | 约 4 句：有匹配角色就复用；某类任务会重复才建角色；派活前看预算；超预算先压不换人。固定成本，会话里没有角色时返回空串。 |
-| 运行时上下文 | `enhanced-subagent:budget`，order = `SUBAGENT_DELEGATION + 1` | 只在该会话有角色、且到达 `watch` 档位或刚返回结果时出现；按 `context.agent` 分辨调用者，子代理与无角色会话零成本。 |
+| 运行时上下文 | `enhanced-subagent:budget`，order = `SUBAGENT_DELEGATION + 1` | 只在该会话有角色、且到达 `watch` 档位或刚返回结果时出现；按 `context.agent` 分辨调用者，子智能体与无角色会话零成本。 |
 
 ### 6.1 通知的五个版本
 
@@ -168,7 +168,7 @@ Task:
 
 **稳定性锚点**：文本只有在"又来了一次结果"或"档位/常驻态变化"时才变，所以快照去重会把没变化的轮次压掉、把每一次结果留下来——这正是"每次返回父代理都知道用量"的实现方式，而不是每轮刷一条。
 
-"来了一次结果"的判定是**子代理的 Agent 转入 `idle`**：常驻角色跨多次派活只持有一个 activation，`subagent/end` 只在它被释放时发一次，所以不能用它计数。派活时 `pending + 1`，一次 `idle` 把它减回去；`pending === 0` 且收到过结果才算"刚返回"。进程重启后计数从零开始，因此还没返回过的角色行把 `result #N` 换成 `has no result yet`，避免出现 `result #0`。
+"来了一次结果"的判定是**子智能体的 Agent 转入 `idle`**：常驻角色跨多次派活只持有一个 activation，`subagent/end` 只在它被释放时发一次，所以不能用它计数。派活时 `pending + 1`，一次 `idle` 把它减回去；`pending === 0` 且收到过结果才算"刚返回"。进程重启后计数从零开始，因此还没返回过的角色行把 `result #N` 换成 `has no result yet`，避免出现 `result #0`。
 
 ## 7. 预算与压缩
 
@@ -197,13 +197,13 @@ budget = role.budgetTokens
 
 ### 7.3 与引擎的关系
 
-`compaction-basic` 在每个步骤边界跑 `compactIfNeeded`，策略按 provider/model 配置、**不按会话**。插件无法抬高某个子代理的阈值，所以只能更早介入；预算高于引擎阈值等于把决定权交还给引擎。
+`compaction-basic` 在每个步骤边界跑 `compactIfNeeded`，策略按 provider/model 配置、**不按会话**。插件无法抬高某个子智能体的阈值，所以只能更早介入；预算高于引擎阈值等于把决定权交还给引擎。
 
 ### 7.4 测量来源
 
 **口径统一为“下一次请求的估算”**，不是 provider 上报的上一次样本。原因：provider 样本只在真的跑了一次请求后才变，而压缩只改 surface；用样本判 band 会让压缩后的角色永远停在 `over`，闸门永久拒绝派活，子会话再也跑不起来、也就再也拿不到新样本。
 
-**来源也只有一个**：`ctx.sessionQuery.observeSession(id, { projectionMode: 'all' })` 的 `projections.values.contextPressure.projectedTokens`。这条读法对**常驻与冷会话都成立**（契约就是 live or prepared），所以 `role_compact` 的成功回报、`role_list`、自动通知、闸门看到的是同一个数——同一个动作不会出现“88% 之后紧跟 75%”这种自相矛盾。读后释放 lease，不唤醒子代理；`pressureTokens` 只在投影还没有重定价数字时退回。
+**来源也只有一个**：`ctx.sessionQuery.observeSession(id, { projectionMode: 'all' })` 的 `projections.values.contextPressure.projectedTokens`。这条读法对**常驻与冷会话都成立**（契约就是 live or prepared），所以 `role_compact` 的成功回报、`role_list`、自动通知、闸门看到的是同一个数——同一个动作不会出现“88% 之后紧跟 75%”这种自相矛盾。读后释放 lease，不唤醒子智能体；`pressureTokens` 只在投影还没有重定价数字时退回。
 
 | 情况 | 读法 |
 |---|---|
@@ -219,11 +219,11 @@ budget = role.budgetTokens
 ## 8. 生命周期
 
 - **首次派活**：`startActivation` 建 child，label `role:<id>`，`delivery: 'parent'`；activation 的 `result` 自行 settle，父代理通过完成通知得知。
-- **后续派活**：`sendMessage(parent, childId, …)`；冷子代理由服务自动 cold-resume。
+- **后续派活**：`sendMessage(parent, childId, …)`；冷子智能体由服务自动 cold-resume。
 - **settle**：更新快照，下一次父请求带上新的用量行。
 - **`restart`**：解绑槽位、新建 child（旧的留着由父会话自行决定）。
 - **`delete`**：墓碑 + 解绑；`stop: true` 时先 `interrupt` 再 `drainChildren`（宿主没有该方法时只 interrupt，见 §3.5）。**不删子会话**。
-- **容量**：常驻角色占用 `maxActiveSubagents` 槽位（默认 8）。角色越多，能同时开展的一次性子代理越少——这是角色复用的直接代价，README 要写。
+- **容量**：常驻角色占用 `maxActiveSubagents` 槽位（默认 8）。角色越多，能同时开展的一次性子智能体越少——这是角色复用的直接代价，README 要写。
 
 ## 9. 配置
 
@@ -273,8 +273,11 @@ GET  /dsh-enhanced-subagent/roles?session=<id>
 POST /dsh-enhanced-subagent/roles/update   { session, roleId, patch }
 POST /dsh-enhanced-subagent/roles/compact  { session, roleId, resume? }
 POST /dsh-enhanced-subagent/roles/delete   { session, roleId, stop? }
+GET  /dsh-enhanced-subagent/options?session=<id>
 ```
 
+- 最后一条是**独立前缀**，不是 `/roles/options`：`readRouteRequest` 把 `/roles/` 之下的一切当写动作，读路径挂在那里只差一次改动就会被当成写。
+- `options` 回答面板下拉要用的两份目录：`{ presets?: {id,isDefault,name?,description?,broken?}[], models?: {provider,providerName,models:{id,name}[]}[] }`。两份各自可选——没有 `agentPresets` / 没有 `llm` 的组成只是缺那个键，不是 500，客户端据此退回文本框。目录读不出来（registry 未就绪、某个 provider 的适配器报错）就丢掉那一份，绝不让它挡住整个面板。它**不要求** `session` 是活 Agent：目录属于部署，不属于某个会话，会话正在关闭时面板仍要能改下一个角色。
 - `session` 必须是活着的 Agent（`ctx.agents.get(SessionId)`）；否则 404，不猜别的会话。
 - 请求体逐字段校验：未知字段、错误类型、未知角色、越界值都回 `{ ok: false, error }`，文案点名该字段。
 - `GET` 的 `roles` 与 `role_list` 的 `roles` 是同一份 `describeRoles` 视图（定义字段、槽位状态、band 与测量），面板与模型不会看到两个数字。
@@ -300,16 +303,18 @@ POST /dsh-enhanced-subagent/roles/delete   { session, roleId, stop? }
 | 分组 | 字段 | 控件 |
 |---|---|---|
 | 常显 | `officialSubagent` | 单选 guide / allow，行下写出所选模式的后果 |
-| 常显 | `budgetRatio` | 数字 0.01–0.79，step 0.01；设了绝对预算时这一行改说"未生效" |
+| 常显 | `budgetRatio` | 百分比整数 1–79（存 0.01–0.79，界面换算；`PERCENT_FIELDS`）；设了绝对预算时这一行改说"未生效" |
 | 常显 | `budgetTokens` | 可空整数；留空即清除，回到比例 |
-| 高级 | `watchRatio` / `approachRatio` | 两个数字，提示 approach 必须高于 watch |
+| 高级 | `watchRatio` / `approachRatio` | 百分比整数 1–99（同样存小数），提示 approach 必须高于 watch |
 | 高级 | `maxRoles` | 整数 ≥ 1 |
 | 高级 | `wakeTimeoutMs` | 按秒显示，写回毫秒 |
 | 不渲染 | `provider` | —（部署级，由组合行决定；登记在 `deployment` 组里只为让字段表是全集） |
 
 **写入即生效**：每个字段都是 volatile，写入走 `configForms` 的 `form.set`，`resolveConfig` 的包装按字段读引用（§10.1），所以下一次派活就读到新值，不需要重载插件。写入被宿主拒绝（越界）与传输失败都在页面上显示，不静默。**恢复默认**用 `form.unset` 清掉本页显示的每一个字段，`provider` 不在其中——清一个页面从没显示过的值，等于背着用户改配置。
 
-**折叠要自报家门**：折叠会把控件一起藏起来，所以 summary 上带"n 项已改"的计数。判定看用户层里有没有这个键，不比数值：一个等于默认值的覆盖仍然是一次覆盖，比数值看不出来。每行的"已改"标记同理。设置页不提供派活，也不显示角色列表——那是右栏的事。
+**比例按百分比显示**：配置里存的是份额（`0.5`，因为预算算术与宿主自己的上下界都写在份额上），但一行标着`（%）`却填 `0.5` 等于标签在骗自己的控件，所以三个比例字段（`PERCENT_FIELDS`）的控件都按整数百分比显示与读写，换算只在 `settings-layout.ts` 的两个纯函数里（`percentOfRatio` / `ratioOfPercent`）。副作用是"必须低于 80%"这类提示与控件上的 `max` 说的是同一个单位。
+
+**折叠要自报家门**：折叠会把控件一起藏起来，所以 summary 上带"n 项已覆盖"的计数。判定看用户层里有没有这个键，不比数值：一个等于默认值的覆盖仍然是一次覆盖，比数值看不出来。每行的"已改"标记同理。设置页不提供派活，也不显示角色列表——那是右栏的事。
 
 **样式**：只用内联样式与 ui-theme 的 `--dsw-*` 语义 token，`var()` 里不写兜底，也不写任何字面色值（`test/client-style.test.ts` 双向盯住 token 名单）。材料照官方设置卡片：控件 `bg-layer-3` + `border-l4` 0.5px + `radius-md`，标签 13px/500 primary，说明 12px tertiary。
 
@@ -327,20 +332,28 @@ POST /dsh-enhanced-subagent/roles/delete   { session, roleId, stop? }
 
 **服务缺失的降级**：客户端 `inject` 只写 `slots` + `locale`。右栏的两个服务各自用 `ctx.inject([...])` 等，因为 `inject` 是全有全无——把右栏服务写进必需项，一个没有右栏的组成会连设置页一起不加载。三个面因此互不牵连。
 
-**数据只有一条路**：面板与 chip 读同一个 store（`src/client/roles-store.ts`），按 session 引用计数订阅：首个订阅者立刻读一次、每 1500ms 轮询，最后一个退订就停表。面板收起时 `tab.visible` 为假，停止自身订阅；chip 常驻所以会话头开着就有一次 1.5s 的读——这是"chip 必须知道有没有角色"的代价，不是泄漏。
+**数据只有一条路**：面板与 chip 读同一个 store（`src/client/roles-store.ts`），按 session 引用计数订阅：首个订阅者立刻读一次、每 1500ms 轮询，最后一个退订就停表。面板收起时 `tab.visible` 为假，停止自身订阅；chip 常驻所以会话头开着就有一次 1.5s 的读——这是"chip 必须知道有没有角色"的代价，不是泄漏。下拉要用的目录走另一条**懒加载**的路：`GET /dsh-enhanced-subagent/options` 只在展开某一行时读一次，按 session 缓存；目录是部署的声明，写完不重读。
 
-**数字同源同词**：用量文案复用宿主 `src/budget.ts` 的 `formatTokens` / `MAX_RENDERED_PERCENT`（整千为 `18k`，与 `role_list`、自动通知逐字一致），band 名在两种语言里都保持 `quiet` / `watch` / `approaching` / `over`。`test/panel-model.test.ts` 钉住这些读数与各降级分支：只有窗口没有预算时给 `18k/40k`（不给百分比，因为窗口不是预算），什么都没测到给 `—`。
+**屏幕上不出现内部词**：band 名（`quiet` / `watch` / `approaching` / `over`）与生命周期名（`running` / `idle` / `cold`）只属于**模型可见面**——`role_list`、运行时通知、`role_dispatch` 的拒绝语。界面上它们是：行上一枚 14px 字形（转圈 = 在跑，实心点 = 常驻空闲，空心点 = 没有常驻代理）、一个右对齐百分比，以及只进 `aria-label` / `title` 的三个词（`正在运行` / `空闲` / `未运行`，即 `stateRunning` / `stateIdle` / `stateDormant`）。`band` / `档位` 两个词两个界面都不出现；设置页的阈值行改叫「用量提醒起点」「压缩提醒起点」。这条由 `test/panel-model.test.ts` 的两条 grep 钉住：两份字典里不许出现 band/生命周期名，也不许出现 `role_*` / `subagent_once` 工具名；中文值里的拉丁字母只允许 `token` / `Agent` / `PTC` / `DSH`。
 
-**面板不派活**：派活仍由模型驱动，避免人与模型同时往同一个 child 派。面板只做四件人该做的事：看（角色表、状态、用量、结果数）、改（persona / model / preset / 预算 / maxDepth，清空即回默认）、压缩（冷角色先二次确认，文案写明"会唤醒一次、一个总结请求 + 一个确认回合"）、删除（默认不杀在跑的子代理，`stop` 才是显式杀）。写操作走 §10.3 的同一个动作层，完成后立即重读。
+**面板行是一行**：40px、无边框、`radius-md`、hover 底色，顺序固定为 `折叠箭头 · 字形 · 角色名 · 百分比`。角色名之外的一切——描述、子会话 id、结果数、动作——都进展开区，因为一屏要放下四个角色。百分比复用 `rowUsage()`：有比值给 `80%`，只有估算给 `241k`，什么都测到给 `—`（`title` 是「暂无量数据」）。展开区第一行是事实串 `估算 241k/上限 300k (80%) · 子会话 a1b2c3d4 · 4 个结果`，超预算时它下面才多一句 `已超预算：先压缩，否则下一次派活会被拒`——这是屏幕上唯一会出现的"状态句"，因为它改变下一步能做什么。压缩动作因此也只在超预算时出现在行尾（`job` 的"停止按钮只在 running 行出现"是同一个先例）。
 
-**已知表现**：在面板里改 `model` 只影响下一次派活或下一次启动，不影响已在跑的 child——UI 上写清楚了，否则会被当成缺陷。
+**头部 chip 是文字动作**：与宿主自己的子智能体计数同一排、同一形态——无边框、透明底、12px/18px、28px 高、tertiary 墨色，hover/focus 才提色并加 `interactive-bg-hover` 底（内联样式没有 `:hover`，用 `onPointerEnter`/`onFocus` 改状态实现）。文案只有 `{count} 个角色`；字形只有三态，优先级 `任一角色超预算 → 6px 红点` > `任一角色在跑 → 12px 弧 + SMIL 旋转` > `不画`；`prefers-reduced-motion` 命中时退化成静态弧。可访问名与 `title` 是同一句完整的话（`chipAria` / `chipAriaRunning` / `chipAriaOver`）。
+
+**编辑控件能选就不让人打**：`preset` 与 `model` 是原生 `<select>`（第一项「跟随默认」= 清空），选项来自 `options` 路由；`model` 按提供方 `<optgroup>` 分组、选项文本是 `模型名 · provider/model`。目录缺任一份时该字段退回文本输入并在下面写明原因（`roleField*CatalogUnavailable`），当前值不在目录里则额外插一项保留，绝不静默跳回默认。预算先选形态（`按模型窗口的比例` / `固定上限`）再填一个数：切换形态**一次写两个键**（`budgetPatchOf` 产出一个值 + 另一个 `null`），所以面板路径再也产不出"两个预算都填了"的角色（`role_create` 仍可能，那条提示保留）；比例按百分比显示（1–79%）。`maxDepth` 是整数 0–64。字段覆盖时标签右侧出现 `已覆盖` + `恢复默认`，点它就是清空这个字段。
+
+**数字同源同词**：用量文案复用宿主 `src/budget.ts` 的 `formatTokens` / `MAX_RENDERED_PERCENT`（整千为 `18k`，与 `role_list`、自动通知逐字一致）。`test/panel-model.test.ts` 钉住这些读数与各降级分支：只有窗口没有预算时给 `18k/40k`（不给百分比，因为窗口不是预算），什么都没测到给 `—`。
+
+**面板不派活**：派活仍由模型驱动，避免人与模型同时往同一个 child 派。面板只做四件人该做的事：看（角色名、在不在跑、用量、结果数）、改（persona / model / preset / 预算 / maxDepth，清空即回默认）、压缩（没有常驻代理时先二次确认，文案写明"会唤醒一次、一个总结请求 + 一个确认回合"）、删除（默认不杀在跑的子智能体，`stop` 才是显式杀）。写操作走 §10.3 的同一个动作层，完成后立即重读。
+
+**已知表现**：在面板里改 `model` 只影响下一次派活或下一次启动，不影响已在跑的 child——`roleEditHint` 在展开区写清楚了，否则会被当成缺陷。
 
 ## 11. 失败模式
 
 | 情况 | 表现与出路 |
 |---|---|
 | 超预算派活 | 工具拒绝，提示先 `role_compact` 或 `force` |
-| 冷子代理要压缩、无 `resume` | 拒绝，提示"先派活"或 `resume: true` |
+| 冷子智能体要压缩、无 `resume` | 拒绝，提示"先派活"或 `resume: true` |
 | 等到 idle 边缘但维护槽被宿主抢先 | 立即报 `not-resident`（带 claim 原因与重试路径），不等待 |
 | `resume` 后宿主从未恢复出本地 Agent | 等到 `wakeTimeoutMs` 后报"没有任何状态变化"，并区分于"仍在跑" |
 | 未挂压缩后端 | `role_compact` 报错，不静默降级 |
@@ -348,7 +361,7 @@ POST /dsh-enhanced-subagent/roles/delete   { session, roleId, stop? }
 | 宿主缺 `appendPluginRecord` | 加载即失败，带版本号说明 |
 | 槽位指向不可恢复的子会话 | `role_dispatch` 报错并建议 `restart: true` |
 | 宿主没有 `drainChildren` | `role_delete(stop: true)` 只 interrupt，结果里说明 child 仍驻留；绝不用 `drainDescendants` 顶替 |
-| 同角色并发派活 | 第二次为普通 `sendMessage`，由子代理 inbox 排序；不额外加锁 |
+| 同角色并发派活 | 第二次为普通 `sendMessage`，由子智能体 inbox 排序；不额外加锁 |
 | 父会话删除/归档 | 角色随之消失（会话级状态的预期行为） |
 
 ## 12. 已知限制与延后
@@ -358,10 +371,11 @@ POST /dsh-enhanced-subagent/roles/delete   { session, roleId, stop? }
 - **不绑定工具集/skill**：v1 只有 persona；精确的工具集需要角色绑定 agent preset，延后。
 - **不接管官方工具名**：`allow` 档下无法保证模型使用角色工具。
 - **不跨进程**：同一 profile 单进程假设，与 DSH 现状一致。
-- **右侧栏面板未实现**：设置页已可用（§10.4），但右侧栏「角色」tab 与会话头部 chip 还没有客户端代码；它们的宿主面（第 10.3 节）已经就位。派活仍只由模型发起，面板不提供派活入口。
+- **右侧栏 chip 不做窄容器收起**：宿主的同类控件在 460px 以下丢字留图标，靠的是容器查询；本插件的客户端 bundle 没有样式表，所以本轮只按 `max-width` + 省略号兜底，不做收起后的纯图标态。
+- **字形语义靠约定**：转圈 / 实心 / 空心三态沿用宿主的既有语义，其中"空心 = 没有常驻代理"是本插件的延伸；可访问名兜住它，若实测里出现"这个空心点是什么"，退路是把它也变成实心灰点，只留"跑 / 没跑"两态。
 
 ## 13. 验证计划
 
-**单元（`node --test`，不需要宿主）**：record 折叠与墓碑、band 判定、角色卡拼装、路由拆分（`provider/model`）、守卫判定（有无角色 / 工具名 / 子代理调用者）、五版通知文案的纯函数渲染、配置实时读取与 schema 的 JSON 往返、HTTP 路由的参数校验与补丁合并（含与 `role_list` 的同源对账）、设置页字段表与 schema 的 volatile 对账（含纯布局助手）、两个 id 与各自的来源文件对账、客户端 bundle 的注册 id 与宿主产物导出、客户端样式只引用主题 token。
+**单元（`node --test`，不需要宿主）**：record 折叠与墓碑、band 判定、角色卡拼装、路由拆分（`provider/model`）、守卫判定（有无角色 / 工具名 / 子智能体调用者）、五版通知文案的纯函数渲染、配置实时读取与 schema 的 JSON 往返、HTTP 路由的参数校验与补丁合并（含与 `role_list` 的同源对账）、`options` 路由的两份目录与其缺失/读失败降级、面板的纯决策（行上百分比的三级降级、活动三态、chip 优先级、预算形态与两个键、目录→选项含目录外当前值）、两份字典的内部词与工具名 grep、中文值拉丁字母白名单、设置页字段表与 schema 的 volatile 对账（含纯布局助手）、两个 id 与各自的来源文件对账、两条客户端路由路径与 `src/routes.ts` 对账、客户端 bundle 的注册 id 与宿主产物导出、客户端样式只引用主题 token。
 
-**真机（Web profile，独立 `DSH_HOME`）**：角色建好后跨轮次复用同一 child、结果后通知数字与 `role_list` 一致、越线后 `role_dispatch` 被拒、`role_compact` 冷/热两条路径、`role_delete` 后不再列出、父会话压缩后名册仍在、`officialSubagent: guide` 下官方工具被拒且 `subagent_once` 可用。
+**真机（Web profile，独立 `DSH_HOME`）**：角色建好后跨轮次复用同一 child、结果后通知数字与 `role_list` 一致、越线后 `role_dispatch` 被拒、`role_compact` 冷/热两条路径、`role_delete` 后不再列出、父会话压缩后名册仍在、`officialSubagent: guide` 下官方工具被拒且 `subagent_once` 可用。界面走查见 [对齐规格](../.agents/notes/implemented/feature/2026-11-27-panel-ui-align.md) 的 E 组（空态、三行等高、超预算红点与行尾压缩、预设/模型下拉、切预算形态后的 `role_list`、无 `agentPresets` 时的回落、窄窗口不换行），hover 与 `focus-visible` 各自点一遍。

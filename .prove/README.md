@@ -8,6 +8,7 @@
   [压缩在 idle 边缘](../.agents/notes/implemented/architecture/2026-11-26-compaction-on-idle-edge.md) 与
   [下一次请求的估算](../.agents/notes/implemented/architecture/2026-11-26-next-request-measurement.md) 两次返工。
 - `2026-11-26-acceptance.md` —— 主控在最终 HEAD 上做的复核：检查命令、从原始会话日志解码出的关键证据、以及接受/拒绝的判定依据。
+- `2026-11-27-panel.md` —— Web profile 真机验证：右栏「角色」面板与会话头部 chip（加载、设置页冒烟、面板数字三方对拍、写操作、chip 有无，全 PASS）。发现两个缺陷：面板字段按 Enter 会写两次、`approachRatio` 的 DOM `value` 带 float32 残值。面板截图留在 `D:\dsh-verify\reports\`，不进仓库。
 
 ## 环境
 

@@ -153,6 +153,11 @@ function Field(props: {
   const stored = fieldText(role, field)
   const [draft, setDraft] = useState(stored)
   const [invalid, setInvalid] = useState(false)
+  // The text this control already submitted. Enter commits and then disables the
+  // input while the write settles, and a disabled input loses focus — so the blur
+  // commits again, and with the re-read still in flight the second commit sees the
+  // old `stored` and would write the same value a second time.
+  const [sent, setSent] = useState<string | undefined>(undefined)
   // The host is the source of truth: a re-read that returns a different value
   // (a normalisation, or another writer) replaces the draft, and a re-read that
   // returns the same one leaves what the user is typing alone.
@@ -164,6 +169,8 @@ function Field(props: {
 
   /** Write the draft, or report that this field cannot hold it. */
   const commit = (): void => {
+    // One submission per text: the blur that follows Enter is the same edit.
+    if (sent === draft) return
     if (draft === stored) {
       setInvalid(false)
       return
@@ -174,6 +181,7 @@ function Field(props: {
       return
     }
     setInvalid(false)
+    setSent(draft)
     onCommit(input)
   }
 

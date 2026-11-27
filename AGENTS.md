@@ -42,12 +42,12 @@
 
 - 每条 `ctx.tools.register(...)`、`ctx.tools.guard(...)`、`ctx.systemPrompt.section/context(...)` 返回的 disposer 都必须进 `ctx.effect`。注册表比插件 fiber 活得久，丢 disposer 的缺陷只在**第二次 `apply()`**（HMR、重载、`replace`）时现形。
 - 守卫只能拒绝、不能放行，且作用于**模型发起的工具调用**；插件内部直接调 `ctx.subagents.*` 不经过守卫。改守卫前先确认它不会误伤 workflow / agent-teams 这类直接调服务的消费方。
-- 角色与槽位是**父会话的状态**：绑定键是 `parentSessionId`，消息权威仍是 DSH 的精确邻接规则（只有直接父可以给直接可续子代理发消息）。跨会话共享不在 v1 范围内。
+- 角色与槽位是**父会话的状态**：绑定键是 `parentSessionId`，消息权威仍是 DSH 的精确邻接规则（只有直接父可以给直接可续子智能体发消息）。跨会话共享不在 v1 范围内。
 
 ## 模型可见表面的纪律
 
 - 工具描述、工具结果、runtime-context 贡献都是模型可见内容：**prefix 稳定**，只有语义变化才追加新快照；不要把它们做成"每轮都变一个数字"。
-- **每次派活都重复角色卡**（`Role: <id> — <description>` + persona）。子代理自己的历史会被压缩，只写在第一条消息里的角色会丢。
+- **每次派活都重复角色卡**（`Role: <id> — <description>` + persona）。子智能体自己的历史会被压缩，只写在第一条消息里的角色会丢。
 - 预算通知**按状态分版**，不做无条件祈使：任务边界写进句子里（"task 结束再压"），越线才说后果（"下一次 role_dispatch 会被拒绝"）。
 - 数字口径必须同源同词：自动通知、`role_list`、`role_compact` 的结果里，token、窗口、budget、band 用同一套词，别在一处叫 `approaching`、另一处叫 `near limit`。
 - 报的是**下一次请求的估算**，且**来源单一**：`sessionQuery.observeSession` 的 `contextPressure.projectedTokens`（live/prepared 通用），投影读不到才退回 `tokenMeter.measure().totalTokens`。
@@ -56,10 +56,10 @@
 ## 预算与压缩纪律
 
 - **角色预算必须严格低于 compaction engine 的 `thresholdRatio`**（`compaction-basic` 默认 0.8，且在**每个步骤边界**自动触发；插件拦不住）。默认 `budgetRatio: 0.5`。调高预算等于把决定权还给引擎。
-- 冷子代理没有常驻 Agent：默认拒绝并给出路（先派活，或显式 `resume` 唤醒）。唤醒式压缩只在 child 的 `agent/status` **idle 事件处理器里同步**占住维护槽（宿主在同一边缘结算，抢输就立刻报 `not-resident`，不许退化成长等）；成本是"一次总结请求 + 一个确认回合"。
-- **压缩后端按组成分层**：web/desktop 把 `compaction-basic` 关在宿主平面之外，每个 agent preset 用 `isolate: { compaction: true }` 各挂一份，所以 `ctx.get('compaction')` 在这两种组成里恒为 `undefined`（只有 headless 把后端留在宿主平面）。唯一通用入口是 preset 注册表的 `agentPresets.serviceFor(agent, 'compaction')`（按 mount 读隔离区服务），冷子代理必须先唤醒拿到 Agent 才读得到。
+- 冷子智能体没有常驻 Agent：默认拒绝并给出路（先派活，或显式 `resume` 唤醒）。唤醒式压缩只在 child 的 `agent/status` **idle 事件处理器里同步**占住维护槽（宿主在同一边缘结算，抢输就立刻报 `not-resident`，不许退化成长等）；成本是"一次总结请求 + 一个确认回合"。
+- **压缩后端按组成分层**：web/desktop 把 `compaction-basic` 关在宿主平面之外，每个 agent preset 用 `isolate: { compaction: true }` 各挂一份，所以 `ctx.get('compaction')` 在这两种组成里恒为 `undefined`（只有 headless 把后端留在宿主平面）。唯一通用入口是 preset 注册表的 `agentPresets.serviceFor(agent, 'compaction')`（按 mount 读隔离区服务），冷子智能体必须先唤醒拿到 Agent 才读得到。
 - 维护唤醒的确认回合**不算结果**：压缩期间给角色打维护标记，settlement 只更新测量，不要递增结果序号，否则父代理会以为有新任务返回。
-- 压缩会废掉子代理自己的 prompt 前缀缓存，且是一次真实的模型请求：只允许发生在**任务批次之间**，不允许在任务中途。
+- 压缩会废掉子智能体自己的 prompt 前缀缓存，且是一次真实的模型请求：只允许发生在**任务批次之间**，不允许在任务中途。
 - 父代理的需求是"每个结果之后都知道用量"：结果驱动的通知要带稳定锚点（结果序号），让快照去重能把"没变化"压掉、把"又返回了一次"留下来。
 
 ## 工具面纪律
@@ -73,7 +73,7 @@
 
 - 角色与槽位只写进父会话的 **plugin record**（`plugin:` 前缀、`ignorable`、log-only）。不建工作区文件，不做跨进程协调。
 - plugin record 是 append-only：删除是**墓碑记录**，读取路径折叠掉；永远不要去改或删历史事件。
-- 删除角色**不删子会话**（那是 workspace/session 归档的事），默认也**不杀**在跑的子代理；`stop: true` 才是显式杀。
+- 删除角色**不删子会话**（那是 workspace/session 归档的事），默认也**不杀**在跑的子智能体；`stop: true` 才是显式杀。
 - 父会话被压缩不影响名册：压缩只替换 surface 节点，plugin record 留在原始日志里。这条要在测试里钉住。
 
 ## 测试纪律
@@ -85,16 +85,18 @@
 ## 真机验证（Web profile，隔离在 `D:\dsh-verify\`）
 
 - **迭代环**：改代码 → `typecheck && test && build` → 装进隔离 Web profile → 内置浏览器实测 → **通过之后才 commit 并 push**。没实测过的改动不推 `origin/main`：远端 HEAD 就是已验证版本，用户据此在 desktop 安装，所以远端不能脏。
+- **启动形式**：第一个位置参数就是 profile 名（`dsh web` 启动的是名为 `web` 的 profile）。隔离验证写成 `dsh --profile <p> --no-open --port <port>`；`dsh web --profile <p>` 会报 `select a profile only once`。
+- **隔离 profile 必须自带 provider patch**：只复制凭据不够，模型目录会是空的、一条消息都发不出去。把 `~/.dsh/profiles/web/cordis.patch.yml` 只读复制进隔离 profile；默认端口 3080 可能被占（EACCES），显式指定端口。
 - **为什么必须隔离**：两次真实损失都出在这儿（见「用户数据边界」）。每次真机验证都用独立 `DSH_HOME`，物理上碰不到 `~/.dsh`；起服务前先断言 `$env:DSH_HOME` 落在 `D:\dsh-verify\` 之下。
 - **desktop profile 只在交付前冒烟**：它由 Electron 独占，`dsh --profile desktop` 命令行起不了；装进去之后可以在应用内的会话里用插件管理器 `set_bundle(enabled: false → true)` 触发**在线重载**，改 `lib/` 不必重启应用（2026-11-27 实测）。功能验证仍优先隔离 Web profile。
 - 服务是常驻进程：`run_in_background` 启动 + 把 stdout 重定向到文件再读；不要对启动它的 job 用 `wait: true`。
 - token 只在父进程 stdout 里（内存值，不落盘）：**自己启动、自己读日志**，不要让用户转述。同一浏览器上下文里刷新不需要 token。
-- 验证清单至少包含：角色在会话 A 建好后 `role_list` 可见、父代理收到结果后通知里的数字与 `role_list` 一致、越线后 `role_dispatch` 被拒、`role_compact` 在冷子代理上给出明确指引、`role_delete` 后 `role_list` 不再列出、父会话压缩后名册仍在。
+- 验证清单至少包含：角色在会话 A 建好后 `role_list` 可见、父代理收到结果后通知里的数字与 `role_list` 一致、越线后 `role_dispatch` 被拒、`role_compact` 在冷子智能体上给出明确指引、`role_delete` 后 `role_list` 不再列出、父会话压缩后名册仍在。
 
 ## 搜索
 
 - 搜索一律用 `rg -n`，从**尽可能窄**的路径起步（先包、再子目录、再具体文件），不要从仓库根开始扫，也不要用 `find | xargs grep`。
-- 不要为宽泛搜索委派子代理：一条窄 `rg` 比一整个 Explore 子代理便宜且更准。
+- 不要为宽泛搜索委派子智能体：一条窄 `rg` 比一整个 Explore 子智能体便宜且更准。
 
 ## 决策记录
 

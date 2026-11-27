@@ -60,7 +60,7 @@ export interface UpdateRoleResult {
   readonly roles: number
 }
 
-/** Outcome of `role_compact`, as both entrances report it. */
+/** Outcome of one compaction, as both entrances report it. */
 export interface CompactRoleResult {
   /** Model-facing summary. */
   readonly summary: string
@@ -190,6 +190,16 @@ function maintenancePrompt(roleId: string): string {
     + ' Reply with one short acknowledgement and stop; the parent compacts this conversation as soon as it is idle.'
 }
 
+/** What one compaction request carries besides its target. */
+export interface CompactRoleOptions {
+  /** Wake a cold child for one maintenance turn so it can be compacted. */
+  readonly resume: boolean
+  /** Caller cancellation. */
+  readonly signal: AbortSignal
+  /** Prefix every failure with the entrance that asked: `role_dispatch` or `roles/compact`. */
+  readonly source: string
+}
+
 /**
  * Compact one role's child on the caller's decision, between assignments.
  *
@@ -202,8 +212,7 @@ function maintenancePrompt(roleId: string): string {
  * @param deps - configuration and rosters.
  * @param agent - owning parent agent.
  * @param roleId - role whose child is compacted.
- * @param resume - wake a cold child first.
- * @param signal - cancellation from the calling tool or request.
+ * @param options - entrance name, wake permission, and cancellation.
  * @returns what was compacted and the usage after it.
  */
 export async function compactRole(
@@ -211,29 +220,29 @@ export async function compactRole(
   deps: ActionDeps,
   agent: Agent,
   roleId: string,
-  resume: boolean,
-  signal: AbortSignal,
+  options: CompactRoleOptions,
 ): Promise<CompactRoleResult> {
+  const { resume, signal, source } = options
   const roster = deps.roster.stateOf(agent.session)
   const views = describeRoles(ctx, deps.config, roster)
   const view = views.find(candidate => candidate.roleId === roleId)
   if (view === undefined) {
     throw new ToolInputError(
-      'role_compact',
+      source,
       `unknown role "${roleId}"; ${views.length === 0 ? 'no roles are defined in this session' : `known roles: ${views.map(candidate => candidate.roleId).join(', ')}`}`,
     )
   }
   if (view.slot === undefined) {
     throw new ToolInputError(
-      'role_compact',
-      `role "${roleId}" has no child yet; call role_dispatch first, then compact between its assignments`,
+      source,
+      `role "${roleId}" has no child yet; assign work with role_dispatch first, then compact between its assignments`,
     )
   }
   const childId = SessionId(view.slot.childId)
   const childKey = String(childId)
   if (view.resident !== undefined && view.running) {
-    throw new Error(`role_compact: role "${roleId}" is still running; compact it after its current assignment,`
-      + ' not in the middle of one')
+    throw new Error(`${source}: role "${roleId}" is still running its current assignment; compaction happens`
+      + ' between assignments, not in the middle of one')
   }
 
   let wokeChild = false
@@ -247,17 +256,17 @@ export async function compactRole(
       result = await engine.compactNow(view.resident, signal)
     } catch (error) {
       throw isIdleClaimFailure(error)
-        ? idleEdgeLostError(roleId, childKey, error)
-        : new IdleEdgeCompactionError(roleId, childKey, error)
+        ? idleEdgeLostError(source, roleId, childKey, error)
+        : new IdleEdgeCompactionError(source, roleId, childKey, error)
     }
     compactedAgent = view.resident
   } else {
     if (!resume) {
       throw new ToolInputError(
-        'role_compact',
+        source,
         `role "${roleId}" is cold: child ${childId} has no live agent, and compaction needs one.`
-        + ' Either call role_dispatch to start its next assignment, or pass resume: true to wake it just for'
-        + ' compaction (that costs one summary request plus one acknowledgement turn)',
+        + ' Either assign work with role_dispatch, or ask for the wake explicitly'
+        + ' (that costs one summary request plus one acknowledgement turn)',
       )
     }
     wokeChild = true
@@ -269,6 +278,7 @@ export async function compactRole(
       // compaction must be started inside that event handler to win the child's idle phase.
       const cancelled = new AbortController()
       const edge = compactOnIdleEdge<Agent>({
+        source,
         roleId,
         childId: childKey,
         timeoutMs: deps.config.wakeTimeoutMs,
@@ -291,7 +301,7 @@ export async function compactRole(
         cancelled.abort(new Error(reason))
         // The wake failed, so the pending edge promise is superseded; keep it from surfacing as unhandled.
         void edge.catch(() => {})
-        throw new Error(`role_compact: could not wake child ${childId} of role "${roleId}" for compaction: ${reason}`)
+        throw new Error(`${source}: could not wake child ${childId} of role "${roleId}" for compaction: ${reason}`)
       }
       const outcome = await edge
       result = outcome.result

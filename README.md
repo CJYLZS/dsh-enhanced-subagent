@@ -2,7 +2,7 @@
 
 Reusable **roles** for DeepSeek Harness subagents: the main agent creates a role once, keeps assigning work to the same child, and decides when that child's context gets compacted.
 
-> **Status: first implementation.** The six tools, the prompt contributions, and the guard are implemented and unit-tested; real-host behaviour (notices in a live snapshot, guard denial, compaction) is verified on a real profile, not in unit tests.
+> **Status: first implementation.** The five tools, the prompt contributions, and the guard are implemented and unit-tested; real-host behaviour (notices in a live snapshot, guard denial, compaction) is verified on a real profile, not in unit tests.
 
 English · [简体中文](README.zh.md)
 
@@ -33,8 +33,7 @@ Restart that profile afterwards. The plugin only adds tool names; it never takes
 |---|---|
 | `role_create` | Create or update a role: id, purpose, persona, optional model route / preset / budget |
 | `role_list` | List roles with slot state and budget; pass `role` for one role's full measurement |
-| `role_dispatch` | Assign work: starts the child on first use, continues the same conversation afterwards |
-| `role_compact` | Compact that role on the parent's decision; a cold child needs explicit `resume` |
+| `role_dispatch` | Assign work: starts the child on first use, continues the same conversation afterwards; `compact: true` condenses its history first |
 | `role_delete` | Remove a role (keeps the child session; does not stop a running child by default) |
 | `subagent_once` | A one-shot child for work that does not deserve a role |
 
@@ -43,8 +42,8 @@ Typical flow:
 1. The parent notices a recurring task → `role_create({ id: "code-reviewer", description: "…", persona: "…" })`.
 2. `role_dispatch({ role: "code-reviewer", task: "…" })`.
 3. The completion notice reports the child's next-request context estimate after that result, so a compaction shows up immediately.
-4. Near the budget, the notice asks the parent to compact between assignments.
-5. Past the budget, `role_dispatch` refuses unless `force` is passed.
+4. Near the budget, the notice asks the parent to compact between assignments, by passing `compact: true` on the next one.
+5. Past the budget, `role_dispatch` refuses unless it compacts first or `force` is passed.
 
 ## Behaviour
 
@@ -71,14 +70,14 @@ Typical flow:
 ## Known limitations
 
 - Roles are not shared across sessions.
-- A cold child has no resident Agent. `role_compact({ resume: true })` wakes it and compacts at the idle edge of that wake turn — on hosts that release a child between turns, that edge is the only moment a live agent exists. It costs one summary request plus one acknowledgement turn, and a lost race against the host's own settlement reports `not-resident` instead of waiting.
+- A cold child has no resident Agent. `role_dispatch({ compact: true })` wakes it, compacts at the idle edge of that wake turn, and only then sends the task — on hosts that release a child between turns, that edge is the only moment a live agent exists. It costs one summary request plus one acknowledgement turn, and a lost race against the host's own settlement reports `not-resident` instead of waiting; the task is not sent.
 - Resident roles consume `maxActiveSubagents` slots (8 by default).
 - v1 supports persona and budget only — no per-role tool sets or skills.
 
 ## Requirements
 
 - `@deepseek-ai/dsh-session` at or above `0.2.2-rc.1`: roles and bindings are session plugin records, and the plugin refuses to load on a host that cannot store them (the error names the host version).
-- A compaction backend for `role_compact`: web and desktop compositions mount it per agent preset under `isolate: { compaction: true }`, so it is read through `agentPresets.serviceFor(agent, 'compaction')`; compositions without presets (headless) keep it on `ctx.compaction`. Every other tool works without one, and `role_compact` reports the missing service instead of degrading silently.
+- A compaction backend for `compact: true`: web and desktop compositions mount it per agent preset under `isolate: { compaction: true }`, so it is read through `agentPresets.serviceFor(agent, 'compaction')`; compositions without presets (headless) keep it on `ctx.compaction`. Every other tool works without one, and `compact: true` reports the missing service instead of degrading silently.
 - `ctx.tokenMeter` and `ctx.sessionQuery` are optional: without them the plugin reports state without numbers (`unknown`), never a guess.
 
 ## Development

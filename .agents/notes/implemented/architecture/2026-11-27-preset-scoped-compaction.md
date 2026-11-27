@@ -4,7 +4,7 @@ Status: implemented
 
 ## Problem
 
-首次在 desktop profile 里跑 `role_compact` 直接失败：
+首次在 desktop profile 里跑压缩（当时压缩还是独立工具 `role_compact`，见 [压缩并进派活](2026-11-27-compaction-as-dispatch-parameter.md)）直接失败，宿主原样报出：
 
 ```
 role_compact: no compaction backend is mounted (ctx.compaction);
@@ -32,7 +32,7 @@ compactionFor(ctx, agent) =
 
 `agentPresets.serviceFor(agent, name)` 是 preset 注册表的公开方法：按 Agent 的 scope 找到它绑定的 revision，再在服务 store 里找**归属该 mount fiber** 的实现（`mount.ts` 的 `serviceForMount`），因此能穿透隔离区。
 
-`role_compact` 在两条路径上分别解析：常驻子代理用 `view.resident`；冷子代理在 `agent/status` 的 idle 处理器里用刚 idle 的 Agent。冷路径不再有"提前探测后端"的前置检查——角色的 preset 可能和父会话不同，唯一能探测的时机就是唤醒之后。
+`role_dispatch({ compact: true })` 在两条路径上分别解析：常驻子代理用 `view.resident`；冷子代理在 `agent/status` 的 idle 处理器里用刚 idle 的 Agent。冷路径不再有"提前探测后端"的前置检查——角色的 preset 可能和父会话不同，唯一能探测的时机就是唤醒之后。
 
 ## Alternatives considered
 
@@ -44,7 +44,7 @@ compactionFor(ctx, agent) =
 
 ## Consequences
 
-- desktop/web 里的 `role_compact` 真的能压缩了：实测 `Woke child cdbda5fb… and compacted role "probe". Context 17k/500k (3%)`，紧接着的 `role_list` 数字逐字一致。
+- desktop/web 里的 `role_dispatch({ compact: true })` 真的能压缩了：实测 `Woke child cdbda5fb… and compacted role "probe". Context 17k/500k (3%)`，紧接着的 `role_list` 数字逐字一致。
 - headless 组成不受影响：没有 `agentPresets` 服务时回退到宿主 ctx，行为与之前相同。
 - 冷子代理仍要先付一次唤醒（一次维护回合）才能找到后端；组成里彻底没有后端时，也会先唤醒再报错。错误文案写明组成事实与修法（在启动该角色的 preset 里挂 `@deepseek-ai/dsh-compaction-basic`），不再只说"装一个压缩插件"。
 - `package.json` 多一个 devDependency `@deepseek-ai/dsh-agent-preset-registry`，只为类型合并；运行时仍然只有 `@deepseek-ai/dsh-session` 一个宿主 import。

@@ -1,6 +1,6 @@
 {
   "name": "dsh-enhanced-subagent",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Reusable subagent roles for DeepSeek Harness: the main agent creates a role once, keeps assigning work to the same child, and decides when that child's context is compacted.",
   "license": "MIT",
   "keywords": [

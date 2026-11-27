@@ -82,7 +82,7 @@ export function describeRoles(ctx: Context, config: ResolvedConfig, roster: Sess
  * Read one role's measurement from the shared source and cache it.
  *
  * This is the only place a reader refreshes a measurement, so `role_list`, the
- * role panel, `role_dispatch`'s gate, and `role_compact`'s report all publish
+ * role panel, `role_dispatch`'s gate and compaction, and every report publish
  * the number the next reader sees.
  *
  * @param ctx - plugin context.

@@ -60,7 +60,7 @@ export function registerRoleTools(ctx: Context, deps: ToolDeps): (() => void)[] 
     name: 'role_create',
     description: 'Create or update a reusable subagent role, addressed by name on every later assignment.'
       + ' An update keeps the role\'s existing child. Use one role per kind of recurring work; role_dispatch starts'
-      + ' the child, role_list reports its budget, role_compact compacts it, role_delete forgets it.',
+      + ' the child and can compact its history first, role_list reports its budget, role_delete forgets it.',
     parameters: {
       type: 'object',
       additionalProperties: false,

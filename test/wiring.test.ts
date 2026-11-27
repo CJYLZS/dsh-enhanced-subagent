@@ -82,10 +82,10 @@ describe('plugin wiring', () => {
     assert.equal(Config.dict?.provider?.meta.volatile, true)
   })
 
-  it('registers exactly the six tools', () => {
+  it('registers exactly the five tools', () => {
     assert.deepEqual(
       tools.map(tool => tool.name).sort(),
-      ['role_compact', 'role_create', 'role_delete', 'role_dispatch', 'role_list', 'subagent_once'],
+      ['role_create', 'role_delete', 'role_dispatch', 'role_list', 'subagent_once'],
     )
   })
 
@@ -107,9 +107,9 @@ describe('plugin wiring', () => {
   })
 
   it('bounds the blocking compaction path with a deadline', () => {
-    const compact = tools.find(tool => tool.name === 'role_compact')
-    assert.ok(compact !== undefined)
-    assert.equal(compact.timeoutMs, resolveConfig(undefined).wakeTimeoutMs + 60_000)
+    const dispatch = tools.find(tool => tool.name === 'role_dispatch')
+    assert.ok(dispatch !== undefined)
+    assert.equal(dispatch.timeoutMs, resolveConfig(undefined).wakeTimeoutMs + 60_000)
   })
 
   it('registers one guard over the official subagent tool', () => {
@@ -143,7 +143,7 @@ describe('plugin wiring', () => {
   })
 
   it('puts every registration behind an effect', () => {
-    // six tools, one guard, one section, one context, one settlement listener
-    assert.equal(disposers.length, 10)
+    // five tools, one guard, one section, one context, one settlement listener
+    assert.equal(disposers.length, 9)
   })
 })

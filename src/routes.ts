@@ -319,7 +319,11 @@ export async function runRouteRequest(
       requireRole(ctx, deps, roster, request.roleId)
       return {
         ok: true,
-        ...await compactRole(ctx, deps, agent, request.roleId, request.resume, signal),
+        ...await compactRole(ctx, deps, agent, request.roleId, {
+          resume: request.resume,
+          signal,
+          source: 'roles/compact',
+        }),
       }
     case 'delete':
       requireRole(ctx, deps, roster, request.roleId)

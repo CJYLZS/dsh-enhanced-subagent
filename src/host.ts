@@ -148,7 +148,7 @@ export function compactionFor(ctx: Context, agent: Agent | undefined): Compactio
  * @returns the explanation with the composition fact and the fix.
  */
 export function noCompactionBackendMessage(roleId: string): string {
-  return `role_compact: role "${roleId}" has no reachable compaction backend.`
+  return `role "${roleId}" cannot be compacted: this composition has no reachable compaction backend.`
     + ' Web and desktop compositions mount compaction inside each agent preset'
     + ' (`cordis:group` with `isolate: { compaction: true }`) and expose it through the preset mount,'
     + ' which this child has none of. Mount @deepseek-ai/dsh-compaction-basic in the preset'

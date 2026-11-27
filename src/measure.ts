@@ -5,7 +5,7 @@
  * estimate**, read from the `contextPressure` projection's `projectedTokens`.
  * The projection answers for a live or a prepared session alike ("live or
  * prepared"), so the resident path, the cold path, the budget gate, the
- * automatic notice, `role_list`, and `role_compact`'s own report all see the
+ * automatic notice, `role_list`, and the compaction report all see the
  * same number for the same state. That is what makes a successful compaction
  * show up as the same drop everywhere instead of two near-identical figures.
  *

@@ -42,7 +42,7 @@ export interface ResolvedConfig {
   readonly officialSubagent: OfficialSubagentMode
   /** Maximum number of roles one parent session may define. */
   readonly maxRoles: number
-  /** Upper bound for `role_compact`'s wait for a woken child to go idle. */
+  /** Upper bound for a compaction's wait for a woken child to go idle. */
   readonly wakeTimeoutMs: number
 }
 

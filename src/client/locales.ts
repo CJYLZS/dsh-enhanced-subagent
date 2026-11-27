@@ -11,8 +11,8 @@
  * What this file must not contain is just as much a contract: the wire names of
  * the usage bands (`quiet`, `watch`, `approaching`, `over`, `unknown`), of the
  * role lifecycle (`running`, `idle`, `cold`), the word `band`, and every tool
- * name (`role_create`, `role_dispatch`, `role_list`, `role_compact`,
- * `role_delete`, `subagent_once`). Those belong to the model-visible surface —
+ * name (`role_create`, `role_dispatch`, `role_list`, `role_delete`,
+ * `subagent_once`). Those belong to the model-visible surface —
  * `role_list`, the runtime notice, a tool refusal — and a person reading the
  * panel meets the state as a glyph, not as a name. `test/panel-model.test.ts`
  * greps both dictionaries for them.

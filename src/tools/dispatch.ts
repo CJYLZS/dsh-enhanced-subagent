@@ -1,10 +1,14 @@
 /**
- * `role_dispatch` and `role_compact`.
+ * `role_dispatch`.
  *
  * Dispatch is where the budget decision is executed: an over-budget role is
- * refused unless the caller forces it, so the budget is a constraint rather
- * than advice. Compaction delegates to the shared action in `../actions.ts`,
- * which the role panel calls through the host routes as well.
+ * refused unless the caller compacts it first or forces the assignment, so the
+ * budget is a constraint rather than advice. Compaction is one parameter of
+ * that same decision, not a separate call — a compaction is bookkeeping the
+ * caller asked for, and a separate tool would charge the caller a whole round
+ * trip to report that nothing else changed. The shared action in
+ * `../actions.ts` still does the work, because the role panel compacts through
+ * the host routes.
  *
  * @module dsh-enhanced-subagent/tools/dispatch
  */
@@ -13,6 +17,7 @@ import type { Context } from '@deepseek-ai/cordis'
 import type { SessionId as SessionIdType } from '@deepseek-ai/dsh-session'
 import { SessionId, appendPluginRecord } from '../session-api.ts'
 import { compactRole } from '../actions.ts'
+import type { CompactRoleResult } from '../actions.ts'
 import { formatOccupancy, resolveUsage } from '../budget.ts'
 import { renderRoleCard, splitRoute } from '../card.ts'
 import type { ToolDeps } from './definition.ts'
@@ -32,10 +37,7 @@ import {
 } from '../args.ts'
 
 /** Parameter names of `role_dispatch`. */
-const DISPATCH_PARAMS = ['role', 'task', 'force', 'restart']
-
-/** Parameter names of `role_compact`. */
-const COMPACT_PARAMS = ['role', 'resume']
+const DISPATCH_PARAMS = ['role', 'task', 'force', 'restart', 'compact']
 
 /**
  * Build the model override for one stored route.
@@ -55,7 +57,7 @@ function routeOptions(model: string | undefined): { agentOptions?: { provider?: 
 }
 
 /**
- * Register `role_dispatch` and `role_compact`.
+ * Register `role_dispatch`.
  * @param ctx - plugin context with `tools`, `subagents`, `agents`, and the optional `compaction`.
  * @param deps - configuration and rosters.
  * @returns the disposers, for the caller's `ctx.effect`.
@@ -63,9 +65,14 @@ function routeOptions(model: string | undefined): { agentOptions?: { provider?: 
 export function registerDispatchTools(ctx: Context, deps: ToolDeps): (() => void)[] {
   const dispatch = toolDefinition({
     name: 'role_dispatch',
+    // A cold child is woken for the compaction first, and the summary request runs after that wake.
+    timeoutMs: deps.config.wakeTimeoutMs + 60_000,
     description: 'Assign work to a role. The first assignment starts the role\'s child; later assignments continue'
       + ' the same conversation, and the role card is repeated every time. Returns before the child finishes; its'
-      + ' result arrives as a completion notice. An over-budget role is refused unless "force" is true.',
+      + ' result arrives as a completion notice. An over-budget role is refused unless "force" is true.'
+      + ' Pass "compact": true when this assignment shares little with the previous one while the role\'s own'
+      + ' accumulation is still worth keeping: the child\'s history is condensed before it sees the task.'
+      + ' That costs one summary request, discards the child\'s prompt cache, and delays this call until it finishes.',
     parameters: {
       type: 'object',
       additionalProperties: false,
@@ -75,6 +82,12 @@ export function registerDispatchTools(ctx: Context, deps: ToolDeps): (() => void
         task: { type: 'string', description: 'The assignment, appended under the role card.' },
         force: { type: 'boolean', description: 'Dispatch even though the role is over budget.' },
         restart: { type: 'boolean', description: 'Start a fresh child and bind the role to it, keeping the old one.' },
+        compact: {
+          type: 'boolean',
+          description: 'Condense the child\'s existing history before it sees this task. Use it when this task'
+            + ' shares little with the previous one but the role\'s accumulated context is still worth keeping;'
+            + ' work with nothing worth keeping belongs to subagent_once, which costs no summary.',
+        },
       },
     },
     execute: async (args, exec) => {
@@ -86,6 +99,7 @@ export function registerDispatchTools(ctx: Context, deps: ToolDeps): (() => void
       const task = requireString('role_dispatch', input, 'task')
       const force = optionalBoolean('role_dispatch', input, 'force') === true
       const restart = optionalBoolean('role_dispatch', input, 'restart') === true
+      const compact = optionalBoolean('role_dispatch', input, 'compact') === true
 
       const roster = deps.roster.stateOf(agent.session)
       const views = describeRoles(ctx, deps.config, roster)
@@ -98,6 +112,32 @@ export function registerDispatchTools(ctx: Context, deps: ToolDeps): (() => void
       }
 
       const existing = restart ? undefined : view.slot
+      if (compact && restart) {
+        // A fresh child has no history, and the old child is not the one receiving this task.
+        throw new ToolInputError(
+          'role_dispatch',
+          'restart starts a fresh child, so there is no history to compact;'
+          + ' drop compact, or omit restart to compact the existing child',
+        )
+      }
+
+      // Compaction comes first, while the child is idle and this task is not yet in its
+      // conversation: the summary must never be able to swallow the assignment it was for.
+      let compaction: CompactRoleResult | undefined
+      if (compact && existing !== undefined) {
+        try {
+          compaction = await compactRole(ctx, deps, agent, roleId, {
+            // A cold child must be woken either way; the wake is how this task reaches it.
+            resume: true,
+            signal: exec.signal,
+            source: 'role_dispatch',
+          })
+        } catch (error) {
+          const reason = error instanceof Error ? error.message : String(error)
+          throw new Error(`${reason} The task was not sent.`, { cause: error })
+        }
+      }
+
       let measurement = roster.measurementOf(roleId)
       if (existing !== undefined) {
         const fresh = await refreshMeasurement(ctx, roster, roleId, SessionId(existing.childId), view.resident, exec.signal)
@@ -108,8 +148,11 @@ export function registerDispatchTools(ctx: Context, deps: ToolDeps): (() => void
         const numbers = usage.budgetTokens === undefined ? '' : ` (${formatOccupancy(usage)})`
         throw new ToolInputError(
           'role_dispatch',
-          `role "${roleId}" is over budget${numbers}; compact it with role_compact({ role: "${roleId}" })`
-          + ' between assignments, or pass force: true to assign anyway',
+          compaction === undefined
+            ? `role "${roleId}" is over budget${numbers}; pass compact: true to condense its history first,`
+              + ' or force: true to assign anyway'
+            : `role "${roleId}" is still over budget${numbers} after compacting its history;`
+              + ' pass force: true to assign anyway',
         )
       }
 
@@ -161,46 +204,18 @@ export function registerDispatchTools(ctx: Context, deps: ToolDeps): (() => void
         ? `Started role "${roleId}" in child ${childId}. Its result arrives as a completion notice.`
         : `Reused role "${roleId}" (child ${childId}). Its result arrives as a completion notice.`
       return {
-        summary,
+        // One result reports both halves of what this call did, so the caller is not told
+        // twice that compaction finished.
+        summary: compaction === undefined ? summary : `${compaction.summary} ${summary}`,
         kind,
         roleId,
         childId: String(childId),
         assigned: record.assigned,
+        ...compaction === undefined ? {} : { compacted: compaction.compacted },
         ...usage.band === 'unknown' ? {} : { band: usage.band },
       }
     },
   })
 
-  const compact = toolDefinition({
-    name: 'role_compact',
-    // The wake wait is bounded by configuration; this deadline covers the summary request after it.
-    timeoutMs: deps.config.wakeTimeoutMs + 60_000,
-    description: 'Compact one role\'s child context on your decision, between assignments. A resident idle child'
-      + ' is compacted directly; a cold child is refused unless "resume" is true, which wakes it and compacts it the'
-      + ' moment that maintenance turn goes idle (on hosts that release a child between turns, that edge is the only'
-      + ' moment a live agent exists). Compaction costs a real model request and discards the child\'s prompt cache.',
-    parameters: {
-      type: 'object',
-      additionalProperties: false,
-      required: ['role'],
-      properties: {
-        role: { type: 'string', description: 'Role id whose child context is compacted.' },
-        resume: { type: 'boolean', description: 'Wake a cold child first so it can be compacted.' },
-      },
-    },
-    execute: async (args, exec) => {
-      const agent = exec.agent
-      if (agent === undefined) throw new Error('role_compact requires an owning agent session')
-      const input = readObject('role_compact', args)
-      rejectUnknownKeys('role_compact', input, COMPACT_PARAMS)
-      const roleId = requireString('role_compact', input, 'role')
-      const resume = optionalBoolean('role_compact', input, 'resume') === true
-      return compactRole(ctx, deps, agent, roleId, resume, exec.signal)
-    },
-  })
-
-  return [
-    ctx.effect(() => ctx.tools.register(dispatch)),
-    ctx.effect(() => ctx.tools.register(compact)),
-  ]
+  return [ctx.effect(() => ctx.tools.register(dispatch))]
 }

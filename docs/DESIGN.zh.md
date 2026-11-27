@@ -79,16 +79,17 @@ v1 **不做**这件事：读 catalog 需要 `ctx.subagents.listChildren`，而�
 
 做法：派活构造的 spec 同时带平铺字段与 `request`（各自读自己认识的那一份，互不冲突）；`role_delete(stop: true)` 探测 `drainChildren`，没有时只 `interrupt` 并在结果里说明"无法只释放这一个 child"——绝不用 `drainDescendants` 顶替，那会连带停掉同父会话的其它角色。
 
-## 4. 工具面（六个）
+## 4. 工具面（五个）
 
 | 工具 | 作用 | 关键参数 | 失败模式 |
 |---|---|---|---|
 | `role_create` | 建/改角色；同 id 覆盖，**保留槽位** | `id, description, persona?, model?, preset?, budget_tokens?, budget_ratio?, max_depth?` | id 非法、超出 `maxRoles`、预算越界 |
 | `role_list` | 概览；传 `role` 时返回该角色的完整测量 | `role?` | 未知 role |
-| `role_dispatch` | 派活：首次建子智能体，之后续同一会话 | `role, task, force?, restart?` | 超预算且无 `force`、未知 role、子会话不可恢复 |
-| `role_compact` | 按主代理的决定压缩 | `role, resume?` | 角色无槽位、冷子智能体且无 `resume`、未挂压缩后端、等待超时 |
+| `role_dispatch` | 派活：首次建子智能体，之后续同一会话；`compact: true` 先压再交 | `role, task, force?, restart?, compact?` | 超预算且无 `compact`/`force`、未知 role、子会话不可恢复、压缩失败或没抢到 idle 边缘（任务不发出） |
 | `role_delete` | 删角色（墓碑），可选停掉子智能体 | `role, stop?` | 未知 role |
 | `subagent_once` | 一次性子智能体（守卫的逃生门） | `description, prompt, cwd?` | 与官方 `subagent` 一致的启动失败 |
+
+**为什么压缩不是一个工具**：一次工具调用必然带回一条进模型历史的结果（`ToolResult.content` 必填，`finalizeContent` 只能改写），所以"压缩完成"这件事只要开一次口，就必然占用主代理的注意力，插件拦不掉。压缩本身是主代理本来就要做的动作（派活）的一部分，做成参数以后主代理一次调用、一条结果，没有第二条通知。面板压缩走 HTTP 路由，不经过工具面，因此动作层 `compactRole` 保留、工具入口去掉。DSH 自己也刻意不提供模型可见的压缩工具（`command-compact` 的 README 把它列为开放问题），理由相同：压缩是人的决定或自动策略，不是一次对话。
 
 ### 4.1 角色卡
 
@@ -107,20 +108,21 @@ Task:
 ### 4.2 `role_dispatch` 的执行顺序
 
 1. 校验 role 存在；
-2. `restart: true` 时先解绑旧槽位；
-3. 有槽位则测量（常驻读活 Agent，冷读持久化），解析 budget，超线且无 `force` → **拒绝**；
-4. 有槽位 → `sendMessage`；无槽位 → `startActivation({ provider, label: 'role:<id>', delivery: 'parent' })`；
-5. 写 slot 记录，刷新通知快照。
+2. `restart` 与 `compact` 同时出现 → **拒绝**：新 child 没有历史可压，旧 child 又不是这次任务的对象，压它只是花掉一次总结请求；
+3. `restart: true` 时先解绑旧槽位；
+4. `compact: true` 且有槽位 → 先压缩（见 4.3）。**此时任务还没写进子会话**，所以摘要不可能把任务吞掉；压缩抛错时任务不发出，参数不是建议；
+5. 有槽位则测量（常驻读活 Agent，冷读持久化），解析 budget，超线且无 `force` → **拒绝**（没压过时文案指向 `compact: true`，压过还是超线时改指 `force`）；
+6. 有槽位 → `sendMessage`；无槽位 → `startActivation({ provider, label: 'role:<id>', delivery: 'parent' })`；
+7. 写 slot 记录，刷新通知快照。
 
-返回 `{ kind: 'started' | 'reused', roleId, childId }`，不等待执行结果。
+返回 `{ kind: 'started' | 'reused', roleId, childId, compacted? }`，不等待执行结果；带 `compact` 时 `summary` 以压缩报告开头，所以一次调用只产生一条结果。
 
-### 4.3 `role_compact`
+### 4.3 压缩：`compact: true`
 
-1. 取槽位；无槽位 → 报错（先派活）；
-2. 子智能体**在跑** → 拒绝（不允许任务中途压缩）；
+1. 取槽位；无槽位（首次派活）→ 跳过：新 child 本来就是干净的，这就是参数想要的初始状态；
+2. 子智能体**在跑** → 拒绝（不允许任务中途压缩），文案给出路：不带 `compact` 派活把这个任务排进去，或等这次结果返回再带 `compact` 派；
 3. 常驻且空闲 → 从该 Agent 的 preset mount 取压缩后端，调 `compactNow(agent, signal)`；
-4. 冷且无 `resume` → 报错并给两条出路（先派活 / 传 `resume`）；
-5. 冷且 `resume: true` → 先订阅 `agent/status`，再发一条维护消息唤醒；收到该 child 的 `idle` 事件时，**在事件处理器里同步**调用 `compactNow`，然后把它的 promise 交出去等结果。成本是**一次总结请求 + 一个确认回合**，返回值里标明 `wokeChild`。确认回合是插件自己造的，不算结果：唤醒期间给角色打维护标记，settlement 只更新测量、不递增结果序号。
+4. 冷 → 唤醒后压缩（派活本来就要唤醒它，所以这里不再有 `resume` 这个开关）：先订阅 `agent/status`，再发一条维护消息唤醒；收到该 child 的 `idle` 事件时，**在事件处理器里同步**调用 `compactNow`，然后把它的 promise 交出去等结果。成本是**一次总结请求 + 一个确认回合**，返回值里标明 `wokeChild`。确认回合是插件自己造的，不算结果：唤醒期间给角色打维护标记，settlement 只更新测量、不递增结果序号。
 
 **后端在哪里**：web、desktop 的 bundle 关掉了宿主平面的 `compaction-basic` 行，改成每个 agent preset 在 `cordis:group` + `isolate: { compaction: true }` 里各挂一份。服务因此不在宿主 ctx 上——`ctx.get('compaction')` 在 web/desktop 组成里恒为 `undefined`，只在 headless 组成里成立（那里没有 preset，后端留在宿主平面）。preset 注册表的 `serviceFor(agent, name)` 按 mount 读隔离区里的服务，是唯一可达路径；冷子智能体必须先唤醒、拿到 Agent 才读得到。读到 `undefined` 时错误文案直接写明这一组成事实与修法（在启动该角色的 preset 里挂 `@deepseek-ai/dsh-compaction-basic`）。
 
@@ -162,7 +164,7 @@ Task:
 |---|---|
 | 刚返回 / 冷 / `watch` | `Role <id> returned (result #N). Context 241k/300k (80%). Do not compact between steps of the current task; compact once this role's assignments for the task are finished.` |
 | 刚返回 / 冷 / `approaching` | `… (95%, approaching). If this task still needs this role, compact after its current batch of assignments; if its part is finished, compact now.` |
-| `over` / 冷 | `… (over budget). role_dispatch will be refused until you compact it. Compact when its current task is finished; call role_compact(role: "<id>") then.` |
+| `over` / 冷 | `… (over budget). role_dispatch will be refused until you compact it. Compact it once this task's assignments are finished by passing compact: true to the next one.` |
 | `over` / 常驻且在跑 | `Role <id> is over budget (312k/300k) and still running. Do not compact it now; compact as soon as it settles.` |
 | `watch` / 常驻在跑 | 不出现（跑完自然会有第一条） |
 
@@ -203,7 +205,7 @@ budget = role.budgetTokens
 
 **口径统一为“下一次请求的估算”**，不是 provider 上报的上一次样本。原因：provider 样本只在真的跑了一次请求后才变，而压缩只改 surface；用样本判 band 会让压缩后的角色永远停在 `over`，闸门永久拒绝派活，子会话再也跑不起来、也就再也拿不到新样本。
 
-**来源也只有一个**：`ctx.sessionQuery.observeSession(id, { projectionMode: 'all' })` 的 `projections.values.contextPressure.projectedTokens`。这条读法对**常驻与冷会话都成立**（契约就是 live or prepared），所以 `role_compact` 的成功回报、`role_list`、自动通知、闸门看到的是同一个数——同一个动作不会出现“88% 之后紧跟 75%”这种自相矛盾。读后释放 lease，不唤醒子智能体；`pressureTokens` 只在投影还没有重定价数字时退回。
+**来源也只有一个**：`ctx.sessionQuery.observeSession(id, { projectionMode: 'all' })` 的 `projections.values.contextPressure.projectedTokens`。这条读法对**常驻与冷会话都成立**（契约就是 live or prepared），所以 `role_dispatch(compact: true)` 的压缩报告、`role_list`、自动通知、闸门看到的是同一个数——同一个动作不会出现“88% 之后紧跟 75%”这种自相矛盾。读后释放 lease，不唤醒子智能体；`pressureTokens` 只在投影还没有重定价数字时退回。
 
 | 情况 | 读法 |
 |---|---|
@@ -212,7 +214,7 @@ budget = role.budgetTokens
 
 两种来源的差异是实测过的（同一次压缩后常驻 `measure()` 报 8k、投影报 7k），所以兜底只在投影不可用时才用，不让两个数字在同一状态上打架。
 
-`measure()` 是 O(surface)，投影读是异步的：**不做缓存**。同步的提示装配读上次写入的快照（同一来源）；工具调用（`role_list`、派活闸门、`role_compact` 回报）各自 await 一次投影读并写回，所以一个动作的回报与紧随其后的读取必然一致。压缩成功后立刻重读投影，数字随 surface 下降。
+`measure()` 是 O(surface)，投影读是异步的：**不做缓存**。同步的提示装配读上次写入的快照（同一来源）；工具调用（`role_list`、派活闸门、带 `compact` 的派活）各自 await 一次投影读并写回，所以一个动作的回报与紧随其后的读取必然一致。压缩成功后立刻重读投影，数字随 surface 下降。
 
 快照不落盘：绑定记录里的旧字段是早期版本写的样本口径，读取时不参与判定（见 §3.1），免得把旧口径当成本轮测量。
 
@@ -236,7 +238,7 @@ budget = role.budgetTokens
 | `approachRatio` | `0.9` | `approaching` 档起点 |
 | `officialSubagent` | `guide` | 官方 `subagent` 的处置 |
 | `maxRoles` | `32` | 单会话角色上限 |
-| `wakeTimeoutMs` | `120000` | `role_compact(resume)` 等空闲的上限 |
+| `wakeTimeoutMs` | `120000` | `compact: true` 等子智能体空闲的上限 |
 
 配置由导出的 `Config` schema 做逐字段的类型、默认值与范围校验（loader 用它校验、设置页用它渲染表单），未知键与跨字段约束在 `resolveConfig` 里 fail loud；每个字段都是 volatile 引用，`resolveConfig` 返回的包装按字段读取当前值，所以设置页的改动不需要重载插件。`budgetRatio` 的上界是压缩引擎默认的 `thresholdRatio`（0.8），取到 0.8 或更高等于把决定权交还引擎，因此加载即拒绝；引擎阈值调高的部署改用绝对 `budgetTokens`。
 
@@ -282,7 +284,7 @@ GET  /dsh-enhanced-subagent/options?session=<id>
 - 请求体逐字段校验：未知字段、错误类型、未知角色、越界值都回 `{ ok: false, error }`，文案点名该字段。
 - `GET` 的 `roles` 与 `role_list` 的 `roles` 是同一份 `describeRoles` 视图（定义字段、槽位状态、band 与测量），面板与模型不会看到两个数字。
 - `patch` 的键与 `role_create` 的参数同名（`persona` / `model` / `preset` / `budget_tokens` / `budget_ratio` / `max_depth`）：字段缺省表示保持，`null` 或空串表示清除。`id` 与 `description` 不可改——前者是记录键，后者进每一张角色卡。
-- `compact` 的 `resume` 对应工具的 `resume`：冷角色必须先由面板二次确认才允许唤醒，唤醒是一次真实的模型请求。
+- `compact` 的 `resume` 是**面板专用**：冷角色必须先由面板二次确认才允许唤醒，唤醒是一次真实的模型请求。模型那侧没有这个开关——`role_dispatch({ compact: true })` 本来就要唤醒子智能体才能交付任务，所以它总是允许唤醒。
 - 路由是**可选的**：`ctx.inject(['webServer', 'connection'])` 等到两个服务才注册，headless 组成只是没有面板，工具全在。
 
 ### 10.4 设置页（客户端半边）
@@ -352,11 +354,13 @@ GET  /dsh-enhanced-subagent/options?session=<id>
 
 | 情况 | 表现与出路 |
 |---|---|
-| 超预算派活 | 工具拒绝，提示先 `role_compact` 或 `force` |
-| 冷子智能体要压缩、无 `resume` | 拒绝，提示"先派活"或 `resume: true` |
+| 超预算派活 | 工具拒绝，提示 `compact: true` 或 `force` |
+| `compact: true` 但子智能体在跑 | 拒绝，提示"不带 compact 把任务排进去"或等结果返回再带 |
+| `compact: true` 与 `restart: true` 同时出现 | 拒绝：新 child 没有历史可压，旧 child 不接这次任务 |
+| 压缩失败（含没抢到 idle 边缘） | 明确报错并说明**任务没有发出**；不静默继续 |
 | 等到 idle 边缘但维护槽被宿主抢先 | 立即报 `not-resident`（带 claim 原因与重试路径），不等待 |
-| `resume` 后宿主从未恢复出本地 Agent | 等到 `wakeTimeoutMs` 后报"没有任何状态变化"，并区分于"仍在跑" |
-| 未挂压缩后端 | `role_compact` 报错，不静默降级 |
+| 唤醒后宿主从未恢复出本地 Agent | 等到 `wakeTimeoutMs` 后报"没有任何状态变化"，并区分于"仍在跑" |
+| 未挂压缩后端 | `compact: true` 报错，不静默降级 |
 | 未挂 `tokenMeter` / `sessionQuery` | 测量缺失：通知只给状态不给数字，`role_list` 标 `unknown` |
 | 宿主缺 `appendPluginRecord` | 加载即失败，带版本号说明 |
 | 槽位指向不可恢复的子会话 | `role_dispatch` 报错并建议 `restart: true` |
@@ -367,7 +371,7 @@ GET  /dsh-enhanced-subagent/options?session=<id>
 ## 12. 已知限制与延后
 
 - **会话级隔离**：新会话要重建角色。`role_export` / `role_import` 延后。
-- **不自动唤醒压缩**：v1 只在常驻空闲或显式 `resume` 的 idle 边缘压缩；不会因为到点而自己压。
+- **不自动唤醒压缩**：v1 只在常驻空闲、或派活自己唤醒出来的 idle 边缘压缩；不会因为到点而自己压，也不会在模型没要求时静默压掉它的历史。
 - **不绑定工具集/skill**：v1 只有 persona；精确的工具集需要角色绑定 agent preset，延后。
 - **不接管官方工具名**：`allow` 档下无法保证模型使用角色工具。
 - **不跨进程**：同一 profile 单进程假设，与 DSH 现状一致。
@@ -378,4 +382,4 @@ GET  /dsh-enhanced-subagent/options?session=<id>
 
 **单元（`node --test`，不需要宿主）**：record 折叠与墓碑、band 判定、角色卡拼装、路由拆分（`provider/model`）、守卫判定（有无角色 / 工具名 / 子智能体调用者）、五版通知文案的纯函数渲染、配置实时读取与 schema 的 JSON 往返、HTTP 路由的参数校验与补丁合并（含与 `role_list` 的同源对账）、`options` 路由的两份目录与其缺失/读失败降级、面板的纯决策（行上百分比的三级降级、活动三态、chip 优先级、预算形态与两个键、目录→选项含目录外当前值）、两份字典的内部词与工具名 grep、中文值拉丁字母白名单、设置页字段表与 schema 的 volatile 对账（含纯布局助手）、两个 id 与各自的来源文件对账、两条客户端路由路径与 `src/routes.ts` 对账、客户端 bundle 的注册 id 与宿主产物导出、客户端样式只引用主题 token。
 
-**真机（Web profile，独立 `DSH_HOME`）**：角色建好后跨轮次复用同一 child、结果后通知数字与 `role_list` 一致、越线后 `role_dispatch` 被拒、`role_compact` 冷/热两条路径、`role_delete` 后不再列出、父会话压缩后名册仍在、`officialSubagent: guide` 下官方工具被拒且 `subagent_once` 可用。界面走查见 [对齐规格](../.agents/notes/implemented/feature/2026-11-27-panel-ui-align.md) 的 E 组（空态、三行等高、超预算红点与行尾压缩、预设/模型下拉、切预算形态后的 `role_list`、无 `agentPresets` 时的回落、窄窗口不换行），hover 与 `focus-visible` 各自点一遍。
+**真机（Web profile，独立 `DSH_HOME`）**：角色建好后跨轮次复用同一 child、结果后通知数字与 `role_list` 一致、越线后 `role_dispatch` 被拒且文案指向 `compact: true`、`compact: true` 冷/热两条路径（热路径压完再交付、冷路径先唤醒再压再交付，且任务不能被摘要吞掉）、压缩失败时任务不发出、`role_delete` 后不再列出、父会话压缩后名册仍在、`officialSubagent: guide` 下官方工具被拒且 `subagent_once` 可用。界面走查见 [对齐规格](../.agents/notes/implemented/feature/2026-11-27-panel-ui-align.md) 的 E 组（空态、三行等高、超预算红点与行尾压缩、预设/模型下拉、切预算形态后的 `role_list`、无 `agentPresets` 时的回落、窄窗口不换行），hover 与 `focus-visible` 各自点一遍。

@@ -49,6 +49,12 @@ export interface IdleCompaction<A> {
 
 /** Everything one idle-edge compaction needs. */
 export interface IdleEdgeOptions<A> {
+  /**
+   * Prefix every failure with the entrance that asked for this compaction:
+   * `role_dispatch` for the `compact` parameter, `roles/compact` for the panel.
+   * Omitted in tests, where the body is what matters.
+   */
+  readonly source?: string
   /** Role id, for model-facing diagnostics. */
   readonly roleId: string
   /** Durable child session id, for filtering and diagnostics. */
@@ -83,11 +89,12 @@ export class IdleEdgeLostError extends Error {
   readonly code = 'not-resident'
 
   /**
+   * @param source - entrance that asked for the compaction.
    * @param message - model-facing explanation with the retry path.
    * @param options - original claim failure.
    */
-  constructor(message: string, options?: ErrorOptions) {
-    super(message, options)
+  constructor(source: string, message: string, options?: ErrorOptions) {
+    super(`${source}: ${message}`, options)
     this.name = 'IdleEdgeLostError'
   }
 }
@@ -103,18 +110,19 @@ export class IdleEdgeTimeoutError extends Error {
   readonly sawRunning: boolean
 
   /**
+   * @param source - entrance that asked for the compaction.
    * @param roleId - role whose child was watched.
    * @param childId - durable child session id.
    * @param timeoutMs - the configured bound that expired.
    * @param sawRunning - whether the child was seen working.
    */
-  constructor(roleId: string, childId: string, timeoutMs: number, sawRunning: boolean) {
+  constructor(source: string, roleId: string, childId: string, timeoutMs: number, sawRunning: boolean) {
     super(sawRunning
-      ? `role_compact: child ${childId} of role "${roleId}" was seen working but reported no idle edge within`
+      ? `${source}: child ${childId} of role "${roleId}" was seen working but reported no idle edge within`
         + ` ${timeoutMs} ms, so it never settled and nothing was compacted`
-      : `role_compact: child ${childId} of role "${roleId}" reported no status change within ${timeoutMs} ms, so this`
+      : `${source}: child ${childId} of role "${roleId}" reported no status change within ${timeoutMs} ms, so this`
         + ' host never resumed it and there was no idle Agent to compact; nothing was compacted.'
-        + ` Retry role_compact({ role: "${roleId}", resume: true }), or assign work with role_dispatch first`)
+        + ' Try again, or assign work first')
     this.name = 'IdleEdgeTimeoutError'
     this.sawRunning = sawRunning
   }
@@ -123,13 +131,14 @@ export class IdleEdgeTimeoutError extends Error {
 /** Raised when compaction itself failed after the idle phase was claimed. */
 export class IdleEdgeCompactionError extends Error {
   /**
+   * @param source - entrance that asked for the compaction.
    * @param roleId - role being compacted.
    * @param childId - durable child session id.
    * @param cause - backend failure.
    */
-  constructor(roleId: string, childId: string, cause: unknown) {
+  constructor(source: string, roleId: string, childId: string, cause: unknown) {
     const detail = cause instanceof Error ? cause.message : String(cause)
-    super(`role_compact: compacting role "${roleId}" (child ${childId}) failed: ${detail}`, { cause })
+    super(`${source}: compacting role "${roleId}" (child ${childId}) failed: ${detail}`, { cause })
     this.name = 'IdleEdgeCompactionError'
   }
 }
@@ -155,17 +164,18 @@ export function isIdleClaimFailure(error: unknown): boolean {
 
 /**
  * Build the model-facing message for a lost idle phase.
+ * @param source - entrance that asked for the compaction.
  * @param roleId - role being compacted.
  * @param childId - durable child session id.
  * @param cause - the claim failure.
  * @returns the explanation with a retry path.
  */
-export function idleEdgeLostError(roleId: string, childId: string, cause: unknown): IdleEdgeLostError {
+export function idleEdgeLostError(source: string, roleId: string, childId: string, cause: unknown): IdleEdgeLostError {
   const detail = cause instanceof Error ? cause.message : String(cause)
   return new IdleEdgeLostError(
-    `role_compact: child ${childId} of role "${roleId}" went idle, but the host already owned its idle phase`
-    + ` (${detail}), so nothing was compacted.`
-    + ` Retry role_compact({ role: "${roleId}", resume: true }); a retry wakes the child again`,
+    source,
+    `child ${childId} of role "${roleId}" went idle, but the host already owned its idle phase (${detail}),`
+    + ' so nothing was compacted. Try again; a retry wakes the child again',
     { cause },
   )
 }
@@ -182,6 +192,7 @@ export function idleEdgeLostError(roleId: string, childId: string, cause: unknow
  */
 export function compactOnIdleEdge<A>(options: IdleEdgeOptions<A>): Promise<IdleCompaction<A>> {
   const { roleId, childId, timeoutMs, signal } = options
+  const source = options.source ?? 'compaction'
   const deadline = AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)])
   return new Promise<IdleCompaction<A>>((resolve, reject) => {
     let settled = false
@@ -193,10 +204,10 @@ export function compactOnIdleEdge<A>(options: IdleEdgeOptions<A>): Promise<IdleC
       settled = true
       release()
       if (signal.aborted) {
-        reject(signal.reason instanceof Error ? signal.reason : new Error('role_compact: cancelled'))
+        reject(signal.reason instanceof Error ? signal.reason : new Error(`${source}: cancelled`))
         return
       }
-      reject(new IdleEdgeTimeoutError(roleId, childId, timeoutMs, sawRunning))
+      reject(new IdleEdgeTimeoutError(source, roleId, childId, timeoutMs, sawRunning))
     }
 
     release = options.watch((transition) => {
@@ -217,13 +228,13 @@ export function compactOnIdleEdge<A>(options: IdleEdgeOptions<A>): Promise<IdleC
       try {
         pending = options.compact(agent)
       } catch (error) {
-        reject(isIdleClaimFailure(error) ? idleEdgeLostError(roleId, childId, error) : new IdleEdgeCompactionError(roleId, childId, error))
+        reject(isIdleClaimFailure(error) ? idleEdgeLostError(source, roleId, childId, error) : new IdleEdgeCompactionError(source, roleId, childId, error))
         return
       }
       pending.then(
         result => resolve({ agent, result, sawRunning }),
         (error: unknown) => reject(
-          isIdleClaimFailure(error) ? idleEdgeLostError(roleId, childId, error) : new IdleEdgeCompactionError(roleId, childId, error),
+          isIdleClaimFailure(error) ? idleEdgeLostError(source, roleId, childId, error) : new IdleEdgeCompactionError(source, roleId, childId, error),
         ),
       )
     })

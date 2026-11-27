@@ -129,7 +129,7 @@ describe('idle-edge compaction', () => {
     assert.ok(error instanceof IdleEdgeLostError)
     assert.equal(error.code, 'not-resident')
     assert.match(error.message, /host already owned its idle phase/u)
-    assert.match(error.message, /Retry role_compact\(\{ role: "reviewer", resume: true \}\)/u)
+    assert.match(error.message, /Try again; a retry wakes the child again/u)
     assert.equal(source.disposed, 1)
   })
 

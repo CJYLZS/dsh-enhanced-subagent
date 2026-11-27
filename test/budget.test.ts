@@ -119,8 +119,8 @@ describe('notice versions', () => {
         usage: { band: 'over', estimatedTokens: 312_000, budgetTokens: 300_000, contextWindow: 600_000 },
       })),
       'Role reviewer returned (result #3). Context 312k/300k (over budget).'
-      + ' role_dispatch will be refused until you compact it. Compact when its current task is finished;'
-      + ' call role_compact(role: "reviewer") then.',
+      + ' role_dispatch will be refused until you compact it. Compact it once this task\'s assignments are'
+      + ' finished by passing compact: true to the next one.',
     )
   })
 

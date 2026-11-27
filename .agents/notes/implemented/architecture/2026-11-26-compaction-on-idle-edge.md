@@ -4,7 +4,7 @@ Status: implemented
 
 ## Problem
 
-`role_compact` 要在父代理的决定下压缩一个 role 的 child。可本宿主（0.2.2-rc.5 实测）上子代理的 Agent **只在 turn 内存在**：跑着时 `agents.get()` 拿得到且 `status === 'running'`，turn 一结束 Agent 就被释放。于是 `role_compact` 的两条路都不通：
+`role_dispatch({ compact: true })` 要在父代理的决定下压缩一个 role 的 child。可本宿主（0.2.2-rc.5 实测）上子代理的 Agent **只在 turn 内存在**：跑着时 `agents.get()` 拿得到且 `status === 'running'`，turn 一结束 Agent 就被释放。于是 `role_dispatch({ compact: true })` 的两条路都不通：
 
 - 拿得到 Agent 时它一定在跑 → 按设计拒绝（不允许任务中途压缩）；
 - turn 结束后是 cold → `compactNow` 没有可用的 Agent。
@@ -13,7 +13,7 @@ Status: implemented
 
 ## Decision
 
-`role_compact({ resume: true })` 改为**事件驱动的 idle 边缘压缩**：
+`role_dispatch({ compact: true })` 改为**事件驱动的 idle 边缘压缩**：
 
 1. 先订阅 `agent/status`，再发维护消息唤醒 child（订阅必须在发送之前，否则可能错过 idle）；
 2. 收到该 child 的 `idle` 事件时，**在事件处理器里同步**调用 `ctx.compaction.compactNow(agent, signal)`，再把它的 promise 交出去等结果——处理器里在调用前不得有任何 `await`；

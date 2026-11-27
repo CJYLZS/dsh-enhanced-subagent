@@ -83,5 +83,5 @@ export function renderRoleSection(roleIds: readonly string[]): string {
     + ' starting a new subagent for the same kind of task.'
     + ' Create a role only when a kind of task will come back; one-off work belongs to `subagent_once`.'
     + " Check a role's budget before assigning to it."
-    + ' When a role is over budget, compact it with `role_compact` rather than replacing the child.'
+    + ' When a role is over budget, pass `compact: true` to its next `role_dispatch` rather than replacing the child.'
 }

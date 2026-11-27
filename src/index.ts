@@ -1,12 +1,14 @@
 /**
  * dsh-enhanced-subagent: reusable subagent roles for DeepSeek Harness.
  *
- * The plugin contributes six tools (`role_create`, `role_list`, `role_dispatch`,
- * `role_compact`, `role_delete`, `subagent_once`), one prompt section, one
- * runtime-context contribution, one guard over the official `subagent` tool,
- * and — where the composition serves a web server — the same-origin routes the
- * role panel reads and writes through. Roles and bindings live only in the
- * parent session's plugin records.
+ * The plugin contributes five tools (`role_create`, `role_list`, `role_dispatch`,
+ * `role_delete`, `subagent_once`), one prompt section, one runtime-context
+ * contribution, one guard over the official `subagent` tool, and — where the
+ * composition serves a web server — the same-origin routes the role panel reads
+ * and writes through. Roles and bindings live only in the parent session's
+ * plugin records. Compaction is a parameter of `role_dispatch`, not a tool of
+ * its own: the panel compacts through the routes, and the model compacts as
+ * part of an assignment it was making anyway.
  *
  * {@link Config} is the settings schema: it carries types, defaults, and
  * per-field ranges only, because the settings shell rebuilds schemas by JSON
@@ -43,8 +45,8 @@ export const name = 'enhanced-subagent'
  *
  * `tokenMeter`, `sessionQuery`, and `compaction` are deliberately absent: the
  * first two are optional measurement sources, and a deployment without a
- * compaction backend still gets every other tool, with `role_compact` reporting
- * the missing service instead of guessing. `webServer` and `connection` are
+ * compaction backend still gets every other tool, with `role_dispatch`'s
+ * `compact` parameter reporting the missing service instead of guessing. `webServer` and `connection` are
  * absent too: the panel routes are registered through `ctx.inject` where both
  * exist, so a headless composition keeps every tool and loses only the panel.
  * `settings` is absent for the same reason: the page policy says this plugin

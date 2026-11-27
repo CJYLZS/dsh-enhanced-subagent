@@ -83,7 +83,7 @@ describe('roles section', () => {
     const text = renderRoleSection(['reviewer', 'writer'])
     assert.match(text, /`reviewer`, `writer`/u)
     assert.match(text, /role_dispatch/u)
-    assert.match(text, /role_compact/u)
+    assert.match(text, /compact: true/u)
     assert.match(text, /subagent_once/u)
   })
 })

@@ -2,7 +2,7 @@
  * Budget resolution, band classification, and the five notice versions.
  *
  * One vocabulary is shared by the automatic runtime-context notice, `role_list`,
- * and `role_compact`: the `estimatedTokens` of the NEXT request, the routed
+ * and `role_dispatch`'s compaction report: the `estimatedTokens` of the NEXT request, the routed
  * `contextWindow`, the resolved `budgetTokens`, the ratio between them, and the
  * band name. Reporting the next request (not the last provider sample) is what
  * makes a compaction visible immediately: it shrinks the surface, so the
@@ -204,7 +204,7 @@ export function renderNoticeLine(role: NoticeRole): string {
     : `Role ${roleId} has no result yet.${context}`
   if (usage.band === 'over') {
     return `${head} role_dispatch will be refused until you compact it.`
-      + ` Compact when its current task is finished; call role_compact(role: "${roleId}") then.`
+      + ' Compact it once this task\'s assignments are finished by passing compact: true to the next one.'
   }
   if (usage.band === 'approaching') {
     return `${head} If this task still needs this role, compact after its current batch of assignments;`

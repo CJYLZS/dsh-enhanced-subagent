@@ -25,7 +25,7 @@ describe('official subagent guard', () => {
   })
 
   it('never touches the plugin tools', () => {
-    for (const toolName of ['role_dispatch', 'role_list', 'subagent_once', 'role_compact']) {
+    for (const toolName of ['role_dispatch', 'role_list', 'subagent_once']) {
       assert.equal(guardDecision({ toolName, hasRoles: true, mode: 'guide', roleIds: ['reviewer'] }), undefined)
     }
   })

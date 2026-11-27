@@ -84,6 +84,7 @@
 
 ## 真机验证（Web profile，隔离在 `D:\dsh-verify\`）
 
+- **迭代环**：改代码 → `typecheck && test && build` → 装进隔离 Web profile → 内置浏览器实测 → **通过之后才 commit 并 push**。没实测过的改动不推 `origin/main`：远端 HEAD 就是已验证版本，用户据此在 desktop 安装，所以远端不能脏。
 - **为什么必须隔离**：两次真实损失都出在这儿（见「用户数据边界」）。每次真机验证都用独立 `DSH_HOME`，物理上碰不到 `~/.dsh`；起服务前先断言 `$env:DSH_HOME` 落在 `D:\dsh-verify\` 之下。
 - **desktop profile 只在交付前冒烟**：它由 Electron 独占，`dsh --profile desktop` 命令行起不了；装进去之后可以在应用内的会话里用插件管理器 `set_bundle(enabled: false → true)` 触发**在线重载**，改 `lib/` 不必重启应用（2026-11-27 实测）。功能验证仍优先隔离 Web profile。
 - 服务是常驻进程：`run_in_background` 启动 + 把 stdout 重定向到文件再读；不要对启动它的 job 用 `wait: true`。

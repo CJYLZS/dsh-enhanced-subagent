@@ -28,6 +28,7 @@ import { registerPrompt } from './prompt.ts'
 import { trackResults } from './results.ts'
 import { RosterStore } from './roster.ts'
 import { registerRoleRoutes } from './routes.ts'
+import { installSettingsPolicy } from './settings.ts'
 import { registerDispatchTools } from './tools/dispatch.ts'
 import { registerOnceTool } from './tools/once.ts'
 import { registerRoleTools } from './tools/roles.ts'
@@ -46,6 +47,9 @@ export const name = 'enhanced-subagent'
  * the missing service instead of guessing. `webServer` and `connection` are
  * absent too: the panel routes are registered through `ctx.inject` where both
  * exist, so a headless composition keeps every tool and loses only the panel.
+ * `settings` is absent for the same reason: the page policy says this plugin
+ * ships its own page, and a composition with no settings service has no page to
+ * say it for.
  */
 export const inject = ['tools', 'systemPrompt', 'agents', 'subagents']
 
@@ -67,4 +71,5 @@ export function apply(ctx: Context, config?: unknown): void {
   registerDispatchTools(ctx, deps)
   registerOnceTool(ctx, deps)
   registerRoleRoutes(ctx, deps)
+  installSettingsPolicy(ctx)
 }

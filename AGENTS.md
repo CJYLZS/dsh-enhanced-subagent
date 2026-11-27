@@ -23,6 +23,13 @@
 - **配置字段每次访问都读 loader 的 volatile 引用**：`resolveConfig` 返回 getter 包装而不是快照，所以设置页改一个值，下一次 `role_dispatch` 就用新值，调用点照旧写 `config.budgetRatio`。包装的每次读取都走同一份校验，让 `approachRatio <= watchRatio` 的实时编辑在下一次读取时 fail loud，而不是悄悄把档位顺序反过来。
 - 插件加载时先确认 `appendPluginRecord` 可用；宿主版本不支持就带着版本号报错退出，**不静默降级**到"看起来能用但角色记不住"的状态。
 
+## 界面纪律（客户端半边）
+
+- **两个 id 不是同一个**：设置命名空间是 profile **entry id**（`enhanced-subagent`，`cordis.patch.yml` 的 `id`），客户端 bundle 的注册 id 与 `settings.section` 的 id 是**包名**（`dsh-enhanced-subagent`，`package.json` 的 `name`）。写错的表现是"页面不出现"，没有任何报错可读；常量只有一处（`src/client/ids.ts`），`test/client-ids.test.ts` 对着这两个来源收账。
+- **客户端半边是第二个构建块，产物随仓库提交**：`lib/client.js` 是 loader 的 CJS factory（`window.__ModuleLoader__.load`），bundle id 由 `tsdown.config.ts` 从 `package.json` 读，绝不手抄。客户端代码只对 `@deepseek-ai/*` 做 type-only import；运行时只从平台模块表取模块（当前只有 `react` 与 `react/jsx-runtime`），其余一律内联。
+- **样式只用 `--dsw-*` 语义 token 的内联样式**，`var()` 里不写兜底，不写字面色值；文案全部走 `ctx.locale.register`，两种语言同键。`test/client-style.test.ts` 双向盯住 token 名单。
+- **设置页的字段表就是 schema 的 volatile 集合**：新增配置字段必须同时进 `FIELD_PLACEMENTS` 与 `FIELD_COPY`，`test/settings-layout.test.ts` 会对账变红；控件那侧由 `unreachableField(field: never)` 兜底。页面不渲染的字段（`provider`）也要登记在 `deployment` 组里，表才是全集。
+
 ## 生命周期纪律
 
 - 每条 `ctx.tools.register(...)`、`ctx.tools.guard(...)`、`ctx.systemPrompt.section/context(...)` 返回的 disposer 都必须进 `ctx.effect`。注册表比插件 fiber 活得久，丢 disposer 的缺陷只在**第二次 `apply()`**（HMR、重载、`replace`）时现形。

@@ -24,6 +24,7 @@ function stubContext() {
   const contexts: { name: string, order: number, text: (context: unknown) => string }[] = []
   const listeners: string[] = []
   const disposers: (() => void)[] = []
+  const injections: string[][] = []
   const ctx = {
     effect: (body: () => unknown) => {
       const produced = body()
@@ -56,17 +57,17 @@ function stubContext() {
       listeners.push(event)
       return () => {}
     },
-    // The role route waits for `webServer` and `connection`; this stub has neither,
-    // so the inject callback never runs and the route registration stays out of the
-    // disposer count below.
-    inject: () => {},
+    // The role routes wait for `webServer` and `connection`, and the page policy
+    // for `settings`; this stub has none of them, so no inject callback runs and
+    // their registrations stay out of the disposer count below.
+    inject: (names: string[]) => { injections.push([...names]) },
     get: () => undefined,
   }
-  return { ctx, tools, guards, sections, contexts, listeners, disposers }
+  return { ctx, tools, guards, sections, contexts, listeners, disposers, injections }
 }
 
 describe('plugin wiring', () => {
-  const { ctx, tools, guards, sections, contexts, listeners, disposers } = stubContext()
+  const { ctx, tools, guards, sections, contexts, listeners, disposers, injections } = stubContext()
   // `apply` only needs the stub; the cast documents that this is not a host context.
   apply(ctx as never, {})
 
@@ -133,6 +134,12 @@ describe('plugin wiring', () => {
 
   it('subscribes to child settlements', () => {
     assert.deepEqual(listeners, ['agent/status'])
+  })
+
+  it('asks only for the optional services its panel, page policy, and settings need', () => {
+    // Neither is in `inject`: a composition without them keeps every tool and
+    // loses only the panel, the page, or the policy.
+    assert.deepEqual(injections, [['webServer', 'connection'], ['settings']])
   })
 
   it('puts every registration behind an effect', () => {

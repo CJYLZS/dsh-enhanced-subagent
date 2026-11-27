@@ -1,6 +1,6 @@
 # 设计：dsh-enhanced-subagent
 
-> 状态：设计定稿，工具面已实现（`src/`、`test/`、`lib/`）；界面只落了宿主侧基础（第 10 节），客户端半边未实现。改动本文件时同步 `AGENTS.md` 的常驻规则与 `.agents/notes/` 的决定记录；三处不要复述同一件事。
+> 状态：设计定稿，工具面已实现（`src/`、`test/`、`lib/`）；界面落了宿主侧基础与**设置页**（第 10 节），右侧栏「角色」tab 与会话头部 chip 仍待做。改动本文件时同步 `AGENTS.md` 的常驻规则与 `.agents/notes/` 的决定记录；三处不要复述同一件事。
 
 ## 1. 问题
 
@@ -242,7 +242,7 @@ budget = role.budgetTokens
 
 ## 10. 界面与宿主 HTTP 面
 
-界面分两个面，职责不重叠：设置页（`settings.section`，root 作用域）管全局默认值；右侧栏「角色」tab（会话作用域）管当前会话的角色。**客户端半边尚未实现**；本节记录已落地的宿主侧基础。
+界面分两个面，职责不重叠：设置页（`settings.section`，root 作用域）管全局默认值，**已实现**；右侧栏「角色」tab（会话作用域）管当前会话的角色，**尚未实现**。本节记录两个面共用的宿主侧基础与设置页的客户端半边。
 
 ### 10.1 设置页的 schema 与实时值
 
@@ -282,6 +282,39 @@ POST /dsh-enhanced-subagent/roles/delete   { session, roleId, stop? }
 - `compact` 的 `resume` 对应工具的 `resume`：冷角色必须先由面板二次确认才允许唤醒，唤醒是一次真实的模型请求。
 - 路由是**可选的**：`ctx.inject(['webServer', 'connection'])` 等到两个服务才注册，headless 组成只是没有面板，工具全在。
 
+### 10.4 设置页（客户端半边）
+
+客户端半边是第二个构建块：`src/client/index.ts` 进 tsdown 的 client 块，产出 `lib/client.js`（CJS factory + `window.__ModuleLoader__.load`，平台模块表 external），与 `lib/index.js` 一样随仓库提交。插件在 `package.json` 的 `dsh.client` 里声明 `platform: web` 与它依赖的两个客户端包。
+
+**两个 id 不是同一个。** 设置命名空间是 profile entry id，客户端 bundle 的注册 id 与 `settings.section` 的 id 是包名。写错任何一个的表现都是"设置页不出现"，没有报错可读：entry id 错了，`configForms.get(...)` 拿到的是注定空着的表单（`whileServed` 永不触发）；bundle id 错了，harness 的 boot row 匹配不上注册，整个条目进 `FAILED`。常量只有一处（`src/client/ids.ts`），`test/client-ids.test.ts` 对着 `cordis.patch.yml` 的 `id:` 与 `package.json` 的 `name` 收账。
+
+| id | 值 | 用在哪 |
+|---|---|---|
+| entry id | `enhanced-subagent` | 设置命名空间、`configForms.get(...)` |
+| 包名 | `dsh-enhanced-subagent` | client bundle 注册 id、`settings.section` 的 id、`plugins.*` 的 key |
+
+**页面策略**：设置服务存在时插件声明 `configure({ auto: false }, ctx.fiber)`（`src/settings.ts`）。每个表单默认报 `autoGenerate: true`，含义是"客户端可以按 schema 生成页面"；本页是手写的，留着这个默认值等于给同一个命名空间预告第二个页面。`settings` 不在 `inject` 里：没有它的组成照常跑，只是没有页面需要声明。
+
+**字段表就是 schema 的 volatile 集合。** `src/client/settings-layout.ts` 持有分组、顺序与文案键；`test/settings-layout.test.ts` 拿导出的 `Config` 的 volatile 字段与这张表逐项对账，所以新增配置字段而不登记会让测试变红；控件那侧由 `unreachableField(field: never)` 兜底，漏写控件 `tsc` 直接失败。
+
+| 分组 | 字段 | 控件 |
+|---|---|---|
+| 常显 | `officialSubagent` | 单选 guide / allow，行下写出所选模式的后果 |
+| 常显 | `budgetRatio` | 数字 0.01–0.79，step 0.01；设了绝对预算时这一行改说"未生效" |
+| 常显 | `budgetTokens` | 可空整数；留空即清除，回到比例 |
+| 高级 | `watchRatio` / `approachRatio` | 两个数字，提示 approach 必须高于 watch |
+| 高级 | `maxRoles` | 整数 ≥ 1 |
+| 高级 | `wakeTimeoutMs` | 按秒显示，写回毫秒 |
+| 不渲染 | `provider` | —（部署级，由组合行决定；登记在 `deployment` 组里只为让字段表是全集） |
+
+**写入即生效**：每个字段都是 volatile，写入走 `configForms` 的 `form.set`，`resolveConfig` 的包装按字段读引用（§10.1），所以下一次派活就读到新值，不需要重载插件。写入被宿主拒绝（越界）与传输失败都在页面上显示，不静默。**恢复默认**用 `form.unset` 清掉本页显示的每一个字段，`provider` 不在其中——清一个页面从没显示过的值，等于背着用户改配置。
+
+**折叠要自报家门**：折叠会把控件一起藏起来，所以 summary 上带"n 项已改"的计数。判定看用户层里有没有这个键，不比数值：一个等于默认值的覆盖仍然是一次覆盖，比数值看不出来。每行的"已改"标记同理。设置页不提供派活，也不显示角色列表——那是右栏的事。
+
+**样式**：只用内联样式与 ui-theme 的 `--dsw-*` 语义 token，`var()` 里不写兜底，也不写任何字面色值（`test/client-style.test.ts` 双向盯住 token 名单）。材料照官方设置卡片：控件 `bg-layer-3` + `border-l4` 0.5px + `radius-md`，标签 13px/500 primary，说明 12px tertiary。
+
+**还差什么**：右侧栏「角色」tab（`kind: 'dshRoles'`、`multiple: false`、`keepMounted: true`、guide order 41）、会话头部 chip（没有角色时渲染 null），以及它们要的轮询与二次确认；宿主侧的只读 `GET` 与三个写操作已经在 §10.3 就位。
+
 ## 11. 失败模式
 
 | 情况 | 表现与出路 |
@@ -305,10 +338,10 @@ POST /dsh-enhanced-subagent/roles/delete   { session, roleId, stop? }
 - **不绑定工具集/skill**：v1 只有 persona；精确的工具集需要角色绑定 agent preset，延后。
 - **不接管官方工具名**：`allow` 档下无法保证模型使用角色工具。
 - **不跨进程**：同一 profile 单进程假设，与 DSH 现状一致。
-- **客户端半边未实现**：设置页与右侧栏「角色」tab 还没有客户端代码；本版只提供它们要读写的宿主面（第 10 节）。派活仍只由模型发起，面板不提供派活入口。
+- **右侧栏面板未实现**：设置页已可用（§10.4），但右侧栏「角色」tab 与会话头部 chip 还没有客户端代码；它们的宿主面（第 10.3 节）已经就位。派活仍只由模型发起，面板不提供派活入口。
 
 ## 13. 验证计划
 
-**单元（`node --test`，不需要宿主）**：record 折叠与墓碑、band 判定、角色卡拼装、路由拆分（`provider/model`）、守卫判定（有无角色 / 工具名 / 子代理调用者）、五版通知文案的纯函数渲染、配置实时读取与 schema 的 JSON 往返、HTTP 路由的参数校验与补丁合并（含与 `role_list` 的同源对账）。
+**单元（`node --test`，不需要宿主）**：record 折叠与墓碑、band 判定、角色卡拼装、路由拆分（`provider/model`）、守卫判定（有无角色 / 工具名 / 子代理调用者）、五版通知文案的纯函数渲染、配置实时读取与 schema 的 JSON 往返、HTTP 路由的参数校验与补丁合并（含与 `role_list` 的同源对账）、设置页字段表与 schema 的 volatile 对账（含纯布局助手）、两个 id 与各自的来源文件对账、客户端 bundle 的注册 id 与宿主产物导出、客户端样式只引用主题 token。
 
 **真机（Web profile，独立 `DSH_HOME`）**：角色建好后跨轮次复用同一 child、结果后通知数字与 `role_list` 一致、越线后 `role_dispatch` 被拒、`role_compact` 冷/热两条路径、`role_delete` 后不再列出、父会话压缩后名册仍在、`officialSubagent: guide` 下官方工具被拒且 `subagent_once` 可用。
